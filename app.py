@@ -10387,7 +10387,7 @@ def delete_user(username):
 # (2026-08-07: 2시간→6시간 상향 + 쿠키 기록 방식 보강 — "몇 분만 방치해도 재로그인" 개선)
 SESSIONS_TABLE = "app_sessions"
 AUTH_COOKIE = "erp_auth"
-IDLE_LIMIT_HOURS = 6          # 이 시간 동안 사용이 없으면 자동 만료 → 재로그인
+IDLE_LIMIT_HOURS = 24 * 30          # 이 시간 동안 사용이 없으면 자동 만료 → 재로그인
 _TS_FMT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -10408,7 +10408,7 @@ def create_session(username):
     token = os.urandom(32).hex()
     now = datetime.now()
     with get_engine().begin() as conn:
-        cutoff = (now - pd.Timedelta(days=7)).strftime(_TS_FMT)
+        cutoff = (now - pd.Timedelta(days=35)).strftime(_TS_FMT)
         conn.execute(text(f'DELETE FROM "{SESSIONS_TABLE}" WHERE "last_seen" < :c'), {"c": cutoff})
         conn.execute(text(f'INSERT INTO "{SESSIONS_TABLE}" ("token_hash","username","last_seen") '
                           'VALUES (:t,:u,:s)'),
