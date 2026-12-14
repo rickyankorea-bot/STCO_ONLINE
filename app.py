@@ -731,7 +731,7 @@ def style_yoy(D):
 # ── 룰13 (2026-07-31): 엑셀 다운로드 = 화면에 보이는 컬러·셀서식 그대로 ──────
 _XL_SEASON_BOLD = {"S/S TOTAL", "F/W TOTAL"}
 _XL_SEASON_SUB = {"Z (공통)", "A (봄)", "B (여름)", "C (가을)", "D (겨울)"}
-_XL_DELTA_SUBS = ("증감율", "증감", "편차", "추세 기울기", "최근 기울기")   # 뒤 2개: 채널별 추세 분석(260831)
+_XL_DELTA_SUBS = ("증감율", "증감", "증감액", "편차", "추세 기울기", "최근 기울기")   # 뒤 2개: 채널별 추세 분석(260831)
 
 
 def styled_excel_bytes(disp, sheet="표", first_block_cols=None, extra_row_labels=None,
@@ -6130,7 +6130,7 @@ def _dl_render_body(fd, start, end, basis, dmin, dmax, cum_label, filter_txt=Non
     W = "요일" if basis == DL_BASIS_DATE else "비교일 · 요일"
     cols = [(W, "전년"), (W, "금년"),
             (DL_DAILY, ly), (DL_DAILY, lc), (DL_DAILY, "증감율"),
-            (cum_label, ly), (cum_label, lc), (cum_label, "증감율"),
+            (cum_label, ly), (cum_label, lc), (cum_label, "증감액"), (cum_label, "증감율"),   # 항목55: 누계 증감액
             (DL_AVG, ly), (DL_AVG, lc), (DL_AVG, "증감율"),
             (DL_MA, ly), (DL_MA, lc), (DL_MA, "증감율")]
     tot_p, N = float(pcum[-1]), int(n[-1])
@@ -6150,7 +6150,7 @@ def _dl_render_body(fd, start, end, basis, dmin, dmax, cum_label, filter_txt=Non
     rows.append([f"{pdays[0].month}/{pdays[0].day}~{pdays[-1].month}/{pdays[-1].day}"
                  if basis == DL_BASIS_DOW else "", (f"{N}일" if N_c == N else f"{N_c}/{N}일"),
                  tot_p, tot_c, _dl_rate(tot_c, tot_p),
-                 tot_p, tot_c, _dl_rate(tot_c, tot_p),
+                 tot_p, tot_c, tot_c - tot_p, _dl_rate(tot_c, tot_p),
                  tot_p / N, (tot_c / N_c if N_c else 0.0), _dl_rate(tot_c / N_c if N_c else 0.0, tot_p / N)]
                 + tot_ma)
     idx.append("기간 합계")
@@ -6161,13 +6161,13 @@ def _dl_render_body(fd, start, end, basis, dmin, dmax, cum_label, filter_txt=Non
             f"{str(p.year)[-2:]}.{p.month}.{p.day} ({pw})" if multi_year else f"{p.month}/{p.day} ({pw})")
         rows.append([prev_txt, _DL_DOW[t.weekday()],
                      prv[i], cur[i], _dl_rate(cur[i], prv[i]),
-                     pcum[i], ccum[i], _dl_rate(ccum[i], pcum[i]),
+                     pcum[i], ccum[i], ccum[i] - pcum[i], _dl_rate(ccum[i], pcum[i]),
                      pcum[i] / n[i], ccum[i] / n[i], _dl_rate(ccum[i], pcum[i]),
                      pma[i], cma[i], _dl_rate(cma[i], pma[i])])
         idx.append(_dl_day_label(t, multi_year))
     D = pd.DataFrame(rows, index=pd.Index(idx, name="일자"), columns=pd.MultiIndex.from_tuples(cols))
-    if compact:   # 팝업: 요일(2) + 일자별(3) + 누계(3)만
-        D = D.iloc[:, :8]
+    if compact:   # 팝업: 요일(2) + 일자별(3) + 누계(4 · 항목55 증감액 포함)만
+        D = D.iloc[:, :9]
 
     disp = D.copy()
     for c in D.columns:
@@ -6175,6 +6175,8 @@ def _dl_render_body(fd, start, end, basis, dmin, dmax, cum_label, filter_txt=Non
             continue
         if c[1] == "증감율":
             disp[c] = ["–" if v is None else ("" if pd.isna(v) else f"{v*100:+.1f}%") for v in D[c]]
+        elif c[1] == "증감액":   # 항목55: 금년 누계 − 전년 누계(백만원 · 부호 표시) / 업로드 이후 날짜 = 빈칸
+            disp[c] = ["" if pd.isna(v) else (f"{v/1e6:+,.1f}" if round(v / 1e6, 1) else "0.0") for v in D[c]]
         else:   # 룰1: 백만원 · 소수1자리 / 항목38: NaN(업로드 이후 날짜의 올해 값) = 빈칸
             disp[c] = ["" if (v is not None and pd.isna(v)) else (f"{v/1e6:,.1f}" if v else "–") for v in D[c]]
 
@@ -6193,14 +6195,14 @@ def _dl_render_body(fd, start, end, basis, dmin, dmax, cum_label, filter_txt=Non
 
     sty = disp.rename_axis(None).style   # 화면에선 '일자' 인덱스 이름 줄 생략(엑셀엔 유지)
     for c in D.columns:
-        if c[1] == "증감율":
+        if c[1] in ("증감율", "증감액"):
             sty = sty.apply(lambda s, cc=c: _color(cc), subset=pd.IndexSlice[:, [c]])
         elif c[0] == W:
             sty = sty.apply(lambda s, cc=c: _dow_color(cc), subset=pd.IndexSlice[:, [c]])
     sty = sty.set_properties(**{"text-align": "right"})
     sty = sty.set_properties(subset=pd.IndexSlice[:, [(W, "전년"), (W, "금년")]], **{"text-align": "center"})
-    # 룰12: 블록 경계 두꺼운 세로선 — 요일(2) | 일자별(3) | 누계(3) | 일평균(3) | 7일 이동평균(3)
-    starts = [2, 5] if compact else [2, 5, 8, 11]
+    # 룰12: 블록 경계 두꺼운 세로선 — 요일(2) | 일자별(3) | 누계(4 · 항목55 증감액) | 일평균(3) | 7일 이동평균(3)
+    starts = [2, 5] if compact else [2, 5, 9, 12]
     sty = sty.set_table_styles(
         [{"selector": f"th.col{k}", "props": [("border-left", "3px solid #555555")]} for k in starts] +
         [{"selector": f"td.col{k}", "props": [("border-left", "3px solid #555555")]} for k in starts],
