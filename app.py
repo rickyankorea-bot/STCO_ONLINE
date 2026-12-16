@@ -2770,7 +2770,7 @@ def _render_channel_trend(base, e, chan_mgr):
 # '🔍 BEST 상품 보기' 버튼 폼이었으나, 버튼을 안 누르면 선택칸과 표가 어긋나 보여 혼란을 줬다.
 # 항목58(261216): 택가합계 컬럼 삭제(평균할인율 계산에는 계속 사용) · 아이템은 영문 코드만
 _BEST_COLS = ["품번", "아이템", "판매수량", "실판가합계", "평균판매가", "평균할인율"]
-_BEST_MAX_STORES = 3   # 항목58: 매장 최대 3개 — 고른 매장별 BEST 표를 옆으로 나란히
+_BEST_MAX_STORES = 7   # 항목59(261216): 매장 최대 7개 — 매장마다 가로 카드 1줄(썸네일 갤러리), 위아래로 쌓음
 _BEST_SORTS = {"판매수량": ["q", "r"], "실판가합계": ["r", "q"]}
 
 
@@ -2783,8 +2783,9 @@ _BEST_SORTS = {"판매수량": ["q", "r"], "실판가합계": ["r", "q"]}
 # 로딩 최소화: 처음 본 품번만 1회 조회 → 60×72px WebP(1장 약 2~3KB, base64)로 줄여 DB 테이블에 저장.
 #   다음부터는 DB에서 꺼내 쓰기만 함(재조회 없음). '없음' 판정은 3일 뒤 한 번 더 시도(신규 등록 대비).
 #   네트워크 오류는 저장하지 않음(다음 조회 때 다시 시도). 화면에만 쓰고 엑셀엔 넣지 않는다.
-THUMB_TABLE = "product_thumbs"
-_THUMB_W, _THUMB_H = 60, 72            # 화면엔 30×36으로 표시(레티나 2배)
+# 항목59: 카드형(100×120 표시)으로 바뀌어 썸네일을 160×192로 키움 → 새 테이블(v2)로 다시 쌓는다(구 테이블은 미사용)
+THUMB_TABLE = "product_thumbs_v2"
+_THUMB_W, _THUMB_H = 160, 192          # 화면엔 100×120으로 표시
 _THUMB_NONE_RETRY_DAYS = 3
 _THUMB_UA = {"User-Agent": "Mozilla/5.0 (STCO online-ERP thumbnail fetcher)"}
 _MALL_DETAIL = "https://www.stco.co.kr/detail/index/{}"
@@ -2826,7 +2827,7 @@ def _thumb_fetch_one(code):
             im = im.convert("RGB")
             im.thumbnail((_THUMB_W, _THUMB_H), Image.LANCZOS)
             buf = io.BytesIO()
-            im.save(buf, "WEBP", quality=72, method=4)
+            im.save(buf, "WEBP", quality=70, method=4)
             return code, url, "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode(), "ok"
         except Exception:                                         # noqa: BLE001
             continue
@@ -2903,6 +2904,59 @@ def _thumb_cell(code, uri):
                 f'style="display:block;margin:auto;object-fit:cover;border-radius:2px;"></a>')
     return ('<span style="display:inline-block;width:30px;height:36px;line-height:36px;background:#eee;'
             'color:#aaa;font-size:9px;text-align:center;border-radius:2px;">없음</span>')
+
+
+_BEST_CARD_CSS = """
+<style>
+.bc-row{display:flex;align-items:stretch;gap:10px;margin:0 0 12px;}
+.bc-lab{flex:0 0 96px;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;
+    text-align:center;font-weight:600;font-size:1.0rem;line-height:1.35;padding:8px 6px;word-break:keep-all;}
+.bc-lab small{display:block;font-size:0.68rem;font-weight:400;color:#bbb;margin-top:6px;}
+.bc-strip{display:flex;gap:14px;overflow-x:auto;padding:0 0 8px;flex:1 1 auto;min-width:0;}
+.bc-strip::-webkit-scrollbar{height:8px;} .bc-strip::-webkit-scrollbar-thumb{background:#999;border-radius:4px;}
+.bc-card{flex:0 0 104px;font-size:0.76rem;color:#1d1d1f;line-height:1.35;font-variant-numeric:tabular-nums;}
+.bc-img{position:relative;width:104px;height:125px;background:#f3f3f3;overflow:hidden;margin-bottom:6px;}
+.bc-img img{width:100%;height:100%;object-fit:cover;display:block;}
+.bc-img .bc-none{display:flex;width:100%;height:100%;align-items:center;justify-content:center;color:#aaa;font-size:0.7rem;}
+.bc-rk{position:absolute;left:0;top:0;background:#2b2b33;color:#fff;font-size:0.68rem;font-weight:700;
+    min-width:16px;text-align:center;padding:1px 4px;}
+.bc-card a{color:inherit;text-decoration:none;}
+.bc-pn{font-size:0.72rem;color:#333;}
+</style>"""
+
+
+def _best_card_row(name, det, tot, thumbs, n):
+    """항목59(261216): 매장 1개 = 왼쪽 검정 라벨 + 오른쪽 가로 스크롤 카드(순위 배지·썸네일·정보 4줄).
+
+    카드 정보(중태님 확정 261216, 위→아래): 품번 / 기간 판매수량 / 기간 실판가(합계) / 평균실판가 (할인율).
+    기간 = 위 '기간' 선택(조회기간·연간누계). 할인율 = 1 − 실판가합계 ÷ 택가합계.
+    """
+    import html as _h
+    def _n(v):
+        return "–" if (v is None or pd.isna(v)) else f"{v:,.0f}"
+    cards = []
+    if det is not None and not det.empty:
+        for i, (pn, q, o, r) in enumerate(zip(det["품번"].head(n), det["q"].head(n), det["o"].head(n),
+                                              det["r"].head(n)), 1):
+            pn = str(pn)
+            uri = thumbs.get(pn.strip().upper(), "")
+            img = (f'<img src="{uri}" loading="lazy" alt="">' if uri
+                   else '<span class="bc-none">이미지 없음</span>')
+            avg = _n(r / q) if q and q > 0 else "–"
+            dsc = f"{(1 - r / o) * 100:.0f}%" if o else "–"
+            href = _MALL_DETAIL.format(quote_plus(pn))
+            cards.append(
+                f'<div class="bc-card"><a href="{href}" target="_blank" title="자사몰 상세페이지 열기">'
+                f'<div class="bc-img"><span class="bc-rk">{i}</span>{img}</div></a>'
+                f'<div class="bc-pn">{_h.escape(pn)}</div><div>{_n(q)}개</div>'
+                f'<div>{_n(r)}</div><div>{avg} ({dsc})</div></div>')
+    else:
+        cards.append('<div style="color:#888;font-size:0.8rem;align-self:center;">판매 데이터가 없어요.</div>')
+    sub = ""
+    if tot:
+        sub = f"<small>{_n(tot['q'])}개<br>{_n(tot['r'])}</small>"
+    return (f'<div class="bc-row"><div class="bc-lab"><div>{_h.escape(str(name))}{sub}</div></div>'
+            f'<div class="bc-strip">{"".join(cards)}</div></div>')
 
 
 def _best_item_table(src, sort_by="판매수량"):
@@ -3001,7 +3055,7 @@ def _render_store_best(cur, cur_y, s, e, y_start):
     if _v and len(_v) > _BEST_MAX_STORES:                         # 예전 세션에 4개 이상 남아 있으면 앞 3개만
         st.session_state["cb_best_ch"] = list(_v)[:_BEST_MAX_STORES]
     b1, b2, b3, b4 = st.columns([2.0, 2.2, 1.3, 0.8])
-    selch = b1.multiselect(f"유통 채널 (최대 {_BEST_MAX_STORES}개 · 여러 개면 나란히 비교 · 비우면 전체)", ch_opts,
+    selch = b1.multiselect(f"유통 채널 (최대 {_BEST_MAX_STORES}개 · 매장마다 한 줄 · 비우면 전체)", ch_opts,
                            default=[], placeholder="전체", key="cb_best_ch", max_selections=_BEST_MAX_STORES)
     selpd = b2.radio("기간", ["조회기간", "연간누계"], horizontal=True, key="cb_best_pd",
                      format_func=lambda o: _pd_txt[o])
@@ -3068,38 +3122,22 @@ def _render_store_best(cur, cur_y, s, e, y_start):
     h2.download_button("⬇ 엑셀(전체)", table_excel_bytes(pd.concat(_xl), "매장별 BEST 상품"),
                        file_name=f"매장별BEST상품_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
                        key="cb_best_dl", use_container_width=True)
-    # 항목57(261216): 품번 옆 상품 이미지 칸(화면 전용 — 엑셀엔 이미지 없음). 여러 매장 품번을 한 번에 조회
+    # 항목57: 자사몰 썸네일(화면 전용 — 엑셀엔 이미지 없음). 여러 매장 품번을 한 번에 조회
     try:
         _th = get_thumbs([p for _, d, _ in blocks for p in d["품번"].head(n).tolist()])
     except Exception:                                             # noqa: BLE001
         _th = {}
-    multi = len(blocks) > 1
-    cols = st.columns(len(blocks)) if multi else [st.container()]
-    for col, (name, det, tot) in zip(cols, blocks):
-        with col:
-            if multi or selch:
-                # 첨부 목업처럼 표 위에 검정 바 + 매장명
-                st.markdown(f"<div style='background:#111;color:#fff;text-align:center;font-weight:700;"
-                            f"font-size:1.05rem;padding:6px 0;margin:4px 0 6px;border-radius:4px;'>{name}</div>",
-                            unsafe_allow_html=True)
-            if det.empty:
-                st.info("판매 데이터가 없어요.")
-                continue
-            disp = _best_fmt(det.head(n), tot)
-            disp.insert(0, "이미지", [_thumb_cell(p, _th.get(str(p).strip().upper(), "")) for p in disp["품번"]])
-            sty = disp.style.set_properties(**{"text-align": "right"})
-            sty = sty.set_properties(subset=["품번", "아이템"], **{"text-align": "left"})
-            sty = sty.set_properties(subset=["이미지"], **{"text-align": "center", "padding": "2px 4px",
-                                                            "width": "40px"})
-            render_styled_table(sty)   # 룰6: 첫 행(=합계) 노란 강조
+    # 항목59(261216): 표 대신 매장별 가로 카드 줄(최대 7줄) — 중태님 목업. 미선택이면 '전체' 1줄.
+    st.markdown(_BEST_CARD_CSS + "".join(_best_card_row(name, det, tot, _th, n) for name, det, tot in blocks),
+                unsafe_allow_html=True)
     _more = max(len(d) for _, d, _ in blocks) > n
     st.caption("※ A표와 같은 조회 조건(기간·브랜드·연차·시즌·담당)이 적용된 데이터에서, 여기서 고른 유통 채널·"
-               "아이템·연차·시즌·브랜드로 한 번 더 좁혀요. 유통 채널은 최대 3개까지 고를 수 있고, 여러 개를 고르면 "
-               "매장별 BEST가 옆으로 나란히 나와요(합산 아님). 각 표의 맨 윗줄 합계는 화면 표시 개수와 무관하게 "
-               "그 매장 전체 기준이에요. 평균판매가=실판가합계÷판매수량 · 평균할인율=1−실판가합계÷택가합계"
+               "아이템·연차·시즌·브랜드로 한 번 더 좁혀요. 유통 채널은 최대 7개까지 고를 수 있고, 매장마다 BEST가 "
+               "가로 한 줄로 나와요(합산 아님 · 옆으로 스크롤). 카드 정보 = 품번 / 판매수량 / 실판가합계 / "
+               "평균판매가 (평균할인율). 왼쪽 검정 칸 아래 작은 숫자 = 그 매장 전체 판매수량·실판가합계. 평균판매가=실판가합계÷판매수량 · 평균할인율=1−실판가합계÷택가합계"
                "(택가=최초가×수량). 반품은 수량·금액에서 차감돼요. 이미지는 자사몰(stco.co.kr) 대표이미지이고, "
                "클릭하면 상세페이지가 새 탭으로 열려요('없음' = 자사몰 미등록·판매종료 품번)."
-               + (f" 화면엔 상위 {n:,}개만 보여요 — 전체는 '⬇ 엑셀(전체)'로 받아주세요." if _more else ""))
+               + (f" 화면엔 매장마다 상위 {n:,}개만 보여요 — 전체는 '⬇ 엑셀(전체)'로 받아주세요." if _more else ""))
 
 
 def render_channel_brand(df):
