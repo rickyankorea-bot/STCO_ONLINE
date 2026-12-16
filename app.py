@@ -1774,6 +1774,44 @@ def _merge_store_codes(frame, groups):
     return out
 
 
+# 항목56(261214): '무신사 전년매장 통합' — 쿠팡·네이버(올해 두 코드로 나뉜 매장을 '합계' 한 줄로)와 달리,
+#   무신사는 작년엔 SD157 SD 무신사(웍스바이), 올해는 SD182 SD 무신사로 코드만 바뀐 '같은 매장'.
+#   → 매장 기준정보의 '매장통합(전년대비)' 칸(항목47)을 읽어 옛 코드를 올해 코드로 바꿔, 줄 이름은 올해 매장명
+#     그대로(SD 무신사) 25 vs 26을 비교한다. 칸이 비어 있으면 기본값 SD157 → SD182.
+MUSINSA_MERGE_KEYWORD = "무신사"
+MUSINSA_MERGE_DEFAULT = {"SD157": "SD182"}
+
+
+def _musinsa_merge_info():
+    """(대표코드, (대표코드, 옛코드…), 대표매장명, [(옛코드, 옛매장명)…]) — 무신사 매장 기준."""
+    try:
+        m = load_master()
+    except Exception:
+        m = None
+    names = {}
+    if m is not None and not m.empty and {"매장코드", "매장명"}.issubset(m.columns):
+        names = dict(zip(m["매장코드"].astype(str).str.strip(), m["매장명"].astype(str).str.strip()))
+    try:
+        mp = store_merge_map(m) if m is not None else {}
+    except Exception:
+        mp = {}
+    mp = {o: n for o, n in mp.items()
+          if MUSINSA_MERGE_KEYWORD in names.get(n, "") or MUSINSA_MERGE_KEYWORD in names.get(o, "")}
+    if not mp:
+        mp = dict(MUSINSA_MERGE_DEFAULT)
+    tgt = sorted(set(mp.values()))[0]          # 무신사 대표 매장(올해 코드)
+    olds = [o for o, n in mp.items() if n == tgt]
+    return (tgt, tuple([tgt] + olds), names.get(tgt, "SD 무신사"),
+            [(o, names.get(o, o)) for o in olds])
+
+
+def _musinsa_merge_help():
+    tgt, _codes, tname, olds = _musinsa_merge_info()
+    return ("작년과 올해 코드가 다른 같은 매장을 하나로 봐요: "
+            + ", ".join(f"{n}({o})" for o, n in olds) + f" → {tname}({tgt}). "
+            "매장 기준정보의 '매장통합(전년대비)' 칸 기준 · 매장별 보기에 적용돼요.")
+
+
 def _merge_coupang_codes(frame):
     """(항목49 호환) 쿠팡 두 매장만 '쿠팡합계'로 합친 사본."""
     return _merge_store_codes(frame, [(COUPANG_MERGE_CODES, COUPANG_MERGE_NAME)])
@@ -2734,6 +2772,137 @@ _BEST_COLS = ["품번", "아이템", "판매수량", "택가합계", "실판가�
 _BEST_SORTS = {"판매수량": ["q", "r"], "실판가합계": ["r", "q"]}
 
 
+# ── 항목57 (261216): 상품 썸네일 — 자사몰(stco.co.kr) 대표이미지를 품번으로 끌어와 작게 변환 ─────────
+# 조사(claude/상품이미지_자사몰_품번매칭구조_조사_261216.md):
+#   · 상세페이지 = https://www.stco.co.kr/detail/index/{품번10자리}  (ERP 품번과 동일, 컬러 포함)
+#   · 대표이미지 = https://image.codigallery.com/{브랜드}/{년도}/{ss|fw}/main/{품번}_m.jpg (원본 1500×1800)
+#     년도·시즌 폴더는 품번만으로 확정이 안 돼서(예: SSJUD11SSN → 2023/fw) 상세페이지 HTML에서 주소를 읽는다.
+#   · 없는 품번 = 상태 200 + 빈 본문(약 113바이트) → 이미지 주소가 안 나오면 '없음'으로 판정.
+# 로딩 최소화: 처음 본 품번만 1회 조회 → 60×72px WebP(1장 약 2~3KB, base64)로 줄여 DB 테이블에 저장.
+#   다음부터는 DB에서 꺼내 쓰기만 함(재조회 없음). '없음' 판정은 3일 뒤 한 번 더 시도(신규 등록 대비).
+#   네트워크 오류는 저장하지 않음(다음 조회 때 다시 시도). 화면에만 쓰고 엑셀엔 넣지 않는다.
+THUMB_TABLE = "product_thumbs"
+_THUMB_W, _THUMB_H = 60, 72            # 화면엔 30×36으로 표시(레티나 2배)
+_THUMB_NONE_RETRY_DAYS = 3
+_THUMB_UA = {"User-Agent": "Mozilla/5.0 (STCO online-ERP thumbnail fetcher)"}
+_MALL_DETAIL = "https://www.stco.co.kr/detail/index/{}"
+
+
+def _thumb_ensure_table():
+    with get_engine().begin() as conn:
+        conn.exec_driver_sql(
+            f'CREATE TABLE IF NOT EXISTS "{THUMB_TABLE}" ('
+            '"품번" TEXT PRIMARY KEY, "img_url" TEXT, "thumb" TEXT, "status" TEXT, "fetched_at" TEXT)')
+
+
+def _thumb_fetch_one(code):
+    """품번 1개 → (품번, img_url, data-uri 썸네일, status). status = ok / none / error."""
+    import re
+    import base64
+    import urllib.request
+    from PIL import Image
+    try:
+        req = urllib.request.Request(_MALL_DETAIL.format(quote_plus(code)), headers=_THUMB_UA)
+        with urllib.request.urlopen(req, timeout=8) as r:
+            html = r.read().decode("utf-8", "ignore")
+    except Exception:                                             # noqa: BLE001
+        return code, "", "", "error"
+    pat = re.compile(r"https?://image\.codigallery\.com/+[^\"'\s)]*?/main/" + re.escape(code)
+                     + r"_m[^\"'\s)/]*?\.(?:jpg|jpeg|png)", re.I)
+    urls = list(dict.fromkeys(u.replace("codigallery.com//", "codigallery.com/") for u in pat.findall(html)))
+    if not urls:
+        return code, "", "", "none"
+    urls.sort(key=lambda u: (0 if u.lower().endswith(f"{code.lower()}_m.jpg") else
+                             1 if re.search(r"_m0\.", u, re.I) else 2))
+    for url in urls[:3]:
+        try:
+            req = urllib.request.Request(url, headers=_THUMB_UA)
+            with urllib.request.urlopen(req, timeout=10) as r:
+                raw = r.read()
+            im = Image.open(io.BytesIO(raw))
+            im.draft("RGB", (_THUMB_W * 2, _THUMB_H * 2))         # JPEG는 디코딩 단계에서 축소(빠름)
+            im = im.convert("RGB")
+            im.thumbnail((_THUMB_W, _THUMB_H), Image.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, "WEBP", quality=72, method=4)
+            return code, url, "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode(), "ok"
+        except Exception:                                         # noqa: BLE001
+            continue
+    return code, urls[0], "", "error"
+
+
+def get_thumbs(codes, max_new=300):
+    """품번 목록 → {품번: data-uri 썸네일('' = 이미지 없음)}. 처음 보는 품번만 자사몰에서 가져와 DB에 저장.
+
+    세션 메모리(st.session_state) → DB → 자사몰 순으로 찾는다. 한 번에 새로 가져오는 품번은 max_new개까지.
+    """
+    codes = [str(c).strip().upper() for c in codes if str(c).strip() and str(c).lower() not in ("nan", "none")]
+    codes = list(dict.fromkeys(codes))
+    memo = st.session_state.setdefault("_thumb_memo", {})
+    need = [c for c in codes if c not in memo]
+    if need:
+        try:
+            _thumb_ensure_table()
+            now = datetime.now(timezone.utc)
+            with get_engine().connect() as conn:
+                for i in range(0, len(need), 400):
+                    part = need[i:i + 400]
+                    ph = ",".join(f":c{j}" for j in range(len(part)))
+                    rows = conn.execute(text(
+                        f'SELECT "품번","thumb","status","fetched_at" FROM "{THUMB_TABLE}" WHERE "품번" IN ({ph})'),
+                        {f"c{j}": c for j, c in enumerate(part)}).fetchall()
+                    for pn, th, stt, at in rows:
+                        if stt == "ok" and th:
+                            memo[pn] = th
+                        elif stt == "none":
+                            try:
+                                old = (now - datetime.fromisoformat(str(at))).days >= _THUMB_NONE_RETRY_DAYS
+                            except Exception:                     # noqa: BLE001
+                                old = True
+                            if not old:
+                                memo[pn] = ""
+        except Exception:                                         # noqa: BLE001
+            pass   # DB 문제여도 표는 떠야 함 — 이번 화면만 자사몰에서 직접 가져온다
+        todo = [c for c in need if c not in memo][:max_new]
+        if todo:
+            from concurrent.futures import ThreadPoolExecutor
+            with st.spinner(f"자사몰에서 상품 이미지 {len(todo):,}개를 처음 가져오는 중이에요 (한 번만 걸려요)…"):
+                with ThreadPoolExecutor(max_workers=12) as ex:
+                    res = list(ex.map(_thumb_fetch_one, todo))
+            save = []
+            stamp = datetime.now(timezone.utc).isoformat()
+            for pn, url, th, stt in res:
+                if stt == "error":
+                    memo[pn] = ""                                 # 일시 오류 — 이번 세션만 '없음', DB엔 저장 안 함
+                    continue                                      # (다음 접속 때 다시 시도)
+                memo[pn] = th if stt == "ok" else ""
+                save.append({"p": pn, "u": url, "t": th, "s": stt, "a": stamp})
+            if save:
+                try:
+                    with get_engine().begin() as conn:
+                        conn.execute(text(
+                            f'INSERT INTO "{THUMB_TABLE}" ("품번","img_url","thumb","status","fetched_at") '
+                            'VALUES (:p,:u,:t,:s,:a) ON CONFLICT ("품번") DO UPDATE SET '
+                            '"img_url"=excluded."img_url","thumb"=excluded."thumb",'
+                            '"status"=excluded."status","fetched_at"=excluded."fetched_at"'), save)
+                except Exception:                                 # noqa: BLE001
+                    pass
+    return {c: memo.get(c, "") for c in codes}
+
+
+def _thumb_cell(code, uri):
+    """표 칸용 HTML — 썸네일(클릭 시 자사몰 상세페이지 새 탭) 또는 회색 '없음'."""
+    if code in ("", "전체"):
+        return ""
+    href = _MALL_DETAIL.format(quote_plus(str(code)))
+    if uri:
+        return (f'<a href="{href}" target="_blank" title="자사몰 상세페이지 열기">'
+                f'<img src="{uri}" width="30" height="36" loading="lazy" '
+                f'style="display:block;margin:auto;object-fit:cover;border-radius:2px;"></a>')
+    return ('<span style="display:inline-block;width:30px;height:36px;line-height:36px;background:#eee;'
+            'color:#aaa;font-size:9px;text-align:center;border-radius:2px;">없음</span>')
+
+
 def _best_item_table(src, sort_by="판매수량"):
     """필터가 끝난 거래행(src)을 품번별로 묶어 BEST 표 원자료를 만든다.
 
@@ -2882,14 +3051,23 @@ def _render_store_best(cur, cur_y, s, e, y_start):
     h2.download_button("⬇ 엑셀(전체)", table_excel_bytes(_best_fmt(det, tot), "매장별 BEST 상품"),
                        file_name=f"매장별BEST상품_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
                        key="cb_best_dl", use_container_width=True)
+    # 항목57(261216): 품번 옆 상품 이미지 칸(화면 전용 — 엑셀은 위 그대로 이미지 없이)
+    try:
+        _th = get_thumbs(shown["품번"].tolist())
+    except Exception:                                             # noqa: BLE001
+        _th = {}
+    disp.insert(0, "이미지", [_thumb_cell(p, _th.get(str(p).strip().upper(), "")) for p in disp["품번"]])
     sty = disp.style.set_properties(**{"text-align": "right"})
     sty = sty.set_properties(subset=["품번", "아이템"], **{"text-align": "left"})
+    sty = sty.set_properties(subset=["이미지"], **{"text-align": "center", "padding": "2px 4px",
+                                                    "width": "40px"})
     render_styled_table(sty)   # 룰6: 첫 행(=합계) 노란 강조
     st.caption("※ A표와 같은 조회 조건(기간·브랜드·연차·시즌·담당)이 적용된 데이터에서, 여기서 고른 유통 채널·"
                "아이템·연차·시즌·브랜드로 한 번 더 좁혀요. 유통 채널을 여러 개 고르면 합산해서 순위를 매겨요. "
                "맨 윗줄 합계는 화면 표시 개수와 무관하게 선택 조건 전체 기준이에요. "
                "택가합계=최초가×수량 합 · 평균판매가=실판가합계÷판매수량 · 평균할인율=1−실판가합계÷택가합계. "
-               "반품은 수량·금액에서 차감돼요."
+               "반품은 수량·금액에서 차감돼요. 이미지는 자사몰(stco.co.kr) 대표이미지이고, 클릭하면 상세페이지가 "
+               "새 탭으로 열려요('없음' = 자사몰 미등록·판매종료 품번)."
                + (f" 화면엔 상위 {len(shown):,}개만 보여요 — 나머지 {total_n - len(shown):,}개는 '⬇ 엑셀(전체)'로 받아주세요."
                   if total_n > len(shown) else ""))
 
@@ -5161,7 +5339,7 @@ def _wk_daily_popup(ctx, mask, codes, title, caption, key_prefix, on_dismiss=Non
 
 def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, show_plan=True,
                             period=None, big_title=False, mon_label=None, merge_coupang=False,
-                            merge_naver=False, click_ns=None, daily_ctx=None):
+                            merge_naver=False, click_ns=None, daily_ctx=None, merge_musinsa=False):
     """선택한 그룹(유통 또는 담당자)의 매장별 상세표 — 주간보고와 동일 형식(당월+누계). 비중=해당 그룹 내.
 
     period·big_title(항목26 · 260828): 드릴다운1 전용 — period("당월 실적"/"연간누계")면 그 블록만
@@ -5186,6 +5364,10 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
         _mgroups.append((COUPANG_MERGE_CODES, COUPANG_MERGE_NAME))
     if merge_naver:   # 항목50
         _mgroups.append((NAVER_MERGE_CODES, NAVER_MERGE_NAME))
+    _ms_name = None
+    if merge_musinsa:   # 항목56: 옛 코드(SD157)를 올해 코드(SD182)로 — 줄 이름은 올해 매장명 그대로
+        _ms_tgt, _ms_codes, _ms_name, _ = _musinsa_merge_info()
+        _mgroups.append((_ms_codes, _ms_tgt))
     if _mgroups:
         cm, pm, cyd, pyd = (_merge_store_codes(f, _mgroups) for f in (cm, pm, cyd, pyd))
 
@@ -5201,6 +5383,8 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
         name_map = dict(zip(tmp["매장코드"].str.strip(), tmp["매장명"]))
     for _codes, _mname in _mgroups:   # 항목49·50
         name_map[_mname] = _mname
+    if _ms_name:   # 항목56: 무신사는 '합계'가 아니라 같은 매장 → 올해 매장명 표시
+        name_map[_mgroups[-1][1]] = _ms_name
 
     def sub(frame, c):
         return frame[frame["매장코드"].astype(str).str.strip() == c]
@@ -5538,7 +5722,7 @@ def render_weekly_category_drilldown(cur_m, prev_m, cur_y, prev_y, cy, py, mon_l
         # 항목54(261109): 기본값 = '매장별'(메뉴를 열면 매장별 상세가 바로 보이게)
         dim = wc2.radio("아이템 or 매장", WK_DIM_OPTS, index=WK_DIM_OPTS.index("매장별"), horizontal=True,
                         key="wk_cat_dim")
-        rb1, rb2, rb3 = st.columns([1, 2.2, 2.2])
+        rb1, rb2, rb3, rb4 = st.columns([0.8, 2.0, 2.0, 2.0])
         run = rb1.form_submit_button("🔍 상세보기", type="primary")
         # 항목49(261102): 매장별 보기에서 SD 쿠팡(그로스)+SD 쿠팡 → '쿠팡합계' 한 줄
         cpm = rb2.checkbox("쿠팡매장 합치기 (SD 쿠팡(그로스) + SD 쿠팡 → 쿠팡합계)",
@@ -5546,6 +5730,8 @@ def render_weekly_category_drilldown(cur_m, prev_m, cur_y, prev_y, cy, py, mon_l
         # 항목50(261102): SD 네이버스토어 + SD N오늘배송 → '네이버합계' 한 줄
         nvm = rb3.checkbox("네이버 통합 (SD 네이버스토어 + SD N오늘배송 → 네이버합계)",
                            key="wk_cat_nvmerge", help="매장별 보기에 적용돼요.")
+        # 항목56(261214): 작년 SD157 매출을 올해 SD182(SD 무신사)와 같은 매장으로 보고 비교
+        msm = rb4.checkbox("무신사 전년매장 통합 (SD 무신사(웍스바이) → SD 무신사)", key="wk_cat_msmerge", help=_musinsa_merge_help())
     # 항목54(261109, 중태님): 메뉴를 열면 버튼 없이 기본 조건(전체·매장별)으로 바로 표시 — 조회 게이트 생략.
     # 폼 방식은 그대로라 조건을 바꾼 뒤엔 '🔍 상세보기'를 눌러야 반영된다.
     st.session_state["wk_cat_go"] = True
@@ -5602,7 +5788,7 @@ def render_weekly_category_drilldown(cur_m, prev_m, cur_y, prev_y, cy, py, mon_l
             _dctx["src"] = (lambda full=daily_ctx["full"]: _apply(full))
         render_weekly_drilldown(fcm, fpm, fcy, fpy, label, _all_true, cy, py, show_plan=False,
                                 period=_period, big_title=True, mon_label=mon_label,
-                                merge_coupang=cpm, merge_naver=nvm,
+                                merge_coupang=cpm, merge_naver=nvm, merge_musinsa=msm,
                                 click_ns=("catst" if _dctx else None), daily_ctx=_dctx)
     st.caption("※ 유통/브랜드·연차·시즌은 다중선택(선택한 항목 중 하나라도 해당하면 포함, OR 조건) — "
                "빈칸이면 전체. '아이템'은 중카테고리(아이템그룹) 기준 breakdown, '매장별'은 위 필터에 "
@@ -5767,13 +5953,16 @@ def render_weekly_report(df):
     opts = [NONE, HEAD_C] + list(_CHANNEL_MASKS.keys())
     if managers:
         opts += [HEAD_M] + managers
-    _dd1, _dd2, _dd3 = st.columns([3, 1.3, 1.3])
+    _dd1, _dd2, _dd3, _dd4 = st.columns([3, 1.3, 1.3, 1.3])
     sel = _dd1.selectbox("유통 또는 담당자를 선택하면 그 그룹의 매장별 지표가 같은 형식으로 펼쳐져요.",
                          opts, key="wk_drill")
     _dd2.markdown("<div style='height:1.9rem'></div>", unsafe_allow_html=True)
     cpm2 = _dd2.checkbox("쿠팡매장 합치기 (→ 쿠팡합계)", key="wk_drill_cpmerge")   # 항목49
     _dd3.markdown("<div style='height:1.9rem'></div>", unsafe_allow_html=True)
     nvm2 = _dd3.checkbox("네이버 통합 (→ 네이버합계)", key="wk_drill_nvmerge")    # 항목50
+    _dd4.markdown("<div style='height:1.9rem'></div>", unsafe_allow_html=True)
+    msm2 = _dd4.checkbox("무신사 전년매장 통합", key="wk_drill_msmerge",
+                         help=_musinsa_merge_help())                               # 항목56
     if sel not in (NONE, HEAD_C, HEAD_M):
         if sel in _CHANNEL_MASKS:
             _mask = _CHANNEL_MASKS[sel]
@@ -5781,7 +5970,7 @@ def render_weekly_report(df):
             _mask = (lambda nm: (lambda x: x["_담당자"].astype(str).str.strip() == nm))(sel)
         render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, sel, _mask, cy, py, show_plan=not _filtered,
                                 mon_label=mon_label, merge_coupang=cpm2,
-                                merge_naver=nvm2)
+                                merge_naver=nvm2, merge_musinsa=msm2)
 
     st.divider()
     st.markdown("##### 🔍 (드릴다운 3) 매장별/담당별 아이템분석")   # 260828: 드릴다운 번호 재정렬(구 드릴다운2)
