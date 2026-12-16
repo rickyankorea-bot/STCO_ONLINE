@@ -2768,7 +2768,9 @@ def _render_channel_trend(base, e, chan_mgr):
 # 실판가합계 합계가 A표 G.TOTAL(선택한 기간 블록)의 실판매금액과 같아야 정상(검증용).
 # 조건은 폼 없이 **고르는 즉시 반영**(261007 수정 — A표의 정렬·금액 필터와 같은 방식). 처음엔
 # '🔍 BEST 상품 보기' 버튼 폼이었으나, 버튼을 안 누르면 선택칸과 표가 어긋나 보여 혼란을 줬다.
-_BEST_COLS = ["품번", "아이템", "판매수량", "택가합계", "실판가합계", "평균판매가", "평균할인율"]
+# 항목58(261216): 택가합계 컬럼 삭제(평균할인율 계산에는 계속 사용) · 아이템은 영문 코드만
+_BEST_COLS = ["품번", "아이템", "판매수량", "실판가합계", "평균판매가", "평균할인율"]
+_BEST_MAX_STORES = 3   # 항목58: 매장 최대 3개 — 고른 매장별 BEST 표를 옆으로 나란히
 _BEST_SORTS = {"판매수량": ["q", "r"], "실판가합계": ["r", "q"]}
 
 
@@ -2929,18 +2931,14 @@ def _best_item_table(src, sort_by="판매수량"):
     _ic = w[~w["ic"].isin(["", "NAN", "NONE"])].drop_duplicates("품번").set_index("품번")["ic"]
     code = pd.Series(g.index.map(_ic), index=g.index)
     code = code.where(code.notna(), pd.Series(g.index.str[1:3].str.upper(), index=g.index))
-    try:
-        name_map = _trend_cat_maps()[2]
-    except Exception:                                             # noqa: BLE001
-        name_map = {k: v[0] for k, v in ITEM_MAP.items()}
-    g["아이템"] = [f"{c} ({name_map[c]})" if name_map.get(c) else str(c) for c in code]
+    g["아이템"] = [str(c) for c in code]   # 항목58(261216): 영문 아이템코드만(한글 설명 삭제)
     g = g.sort_values(_BEST_SORTS.get(sort_by, ["q", "r"]), ascending=False).reset_index()
     tot = {"q": float(w["q"].sum()), "r": float(w["r"].sum()), "o": float(w["o"].sum())}
     return g[["품번", "아이템", "q", "o", "r"]], tot
 
 
 def _best_fmt(det, tot):
-    """BEST 표 원자료 → 화면·엑셀 공용 표시용 DataFrame(첨부 양식 7컬럼, 맨 윗줄 합계)."""
+    """BEST 표 원자료 → 화면·엑셀 공용 표시용 DataFrame(6컬럼 — 항목58에서 택가합계 삭제, 맨 윗줄 합계)."""
     def _n(v):
         return "–" if (v is None or pd.isna(v)) else f"{v:,.0f}"
 
@@ -2950,10 +2948,10 @@ def _best_fmt(det, tot):
     def _disc(r, o):
         return "–" if not o else f"{(1 - r / o) * 100:.1f}%"
 
-    rows = [["전체", "–", _n(tot["q"]), _n(tot["o"]), _n(tot["r"]),
+    rows = [["전체", "–", _n(tot["q"]), _n(tot["r"]),
              _avg(tot["r"], tot["q"]), _disc(tot["r"], tot["o"])]]
     for pn, it, q, o, r in zip(det["품번"], det["아이템"], det["q"], det["o"], det["r"]):
-        rows.append([str(pn), str(it), _n(q), _n(o), _n(r), _avg(r, q), _disc(r, o)])
+        rows.append([str(pn), str(it), _n(q), _n(r), _avg(r, q), _disc(r, o)])
     disp = pd.DataFrame(rows, columns=_BEST_COLS)
     disp.index = ["합계"] + [str(i) for i in range(1, len(det) + 1)]   # 맨 왼쪽 칸 = 순위(1,2,3…)
     return disp
@@ -2998,78 +2996,110 @@ def _render_store_best(cur, cur_y, s, e, y_start):
     # 261007 수정: 조건을 st.form에서 꺼냈다 — 고르는 즉시 표에 반영된다(A표의 정렬·금액 필터와 같은 방식).
     # 처음엔 '🔍 BEST 상품 보기' 버튼을 눌러야 반영되는 폼이었는데, 유통 채널을 골라 놓고 버튼을 안 누르면
     # 선택칸엔 2개 매장이 보이는데 표는 여전히 전체 매장 기준이라 "선택이 안 먹는다"로 보였다(중태님 리포트).
+    # 항목58(261216): 매장은 최대 3개 — 2~3개를 고르면 매장별 BEST 표가 옆으로 나란히(합산 아님).
+    _v = st.session_state.get("cb_best_ch")
+    if _v and len(_v) > _BEST_MAX_STORES:                         # 예전 세션에 4개 이상 남아 있으면 앞 3개만
+        st.session_state["cb_best_ch"] = list(_v)[:_BEST_MAX_STORES]
     b1, b2, b3, b4 = st.columns([2.0, 2.2, 1.3, 0.8])
-    selch = b1.multiselect("유통 채널 (복수 선택 · 비우면 전체)", ch_opts, default=[],
-                           placeholder="전체", key="cb_best_ch")
+    selch = b1.multiselect(f"유통 채널 (최대 {_BEST_MAX_STORES}개 · 여러 개면 나란히 비교 · 비우면 전체)", ch_opts,
+                           default=[], placeholder="전체", key="cb_best_ch", max_selections=_BEST_MAX_STORES)
     selpd = b2.radio("기간", ["조회기간", "연간누계"], horizontal=True, key="cb_best_pd",
                      format_func=lambda o: _pd_txt[o])
     selsort = b3.radio("순위 기준", list(_BEST_SORTS), horizontal=True, key="cb_best_sort")
-    topn = b4.number_input("표시 개수", min_value=5, max_value=500, value=30, step=5, key="cb_best_n")
+    # 항목58: 기본 표시 개수 30 → 10
+    topn = b4.number_input("표시 개수", min_value=5, max_value=500, value=10, step=5, key="cb_best_n")
     c1, c2, c3, c4 = st.columns(4)
     seli = c1.multiselect("아이템(그룹)", grp_opts, default=[], placeholder="전체", key="cb_best_item")
     sela = c2.multiselect("연차", age_opts, default=[], placeholder="전체", key="cb_best_age")
     sels = c3.multiselect("시즌", sea_opts, default=[], placeholder="전체", key="cb_best_season")
     selb = c4.multiselect("브랜드", br_opts, default=[], placeholder="전체", key="cb_best_brand")
 
-    src = cur if selpd == "조회기간" else cur_y
-    if src is not None and not src.empty:
-        if selch:
-            src = src[src["_채널"].astype(str).isin(selch)]
-        if seli and "아이템그룹" in src.columns:
-            src = src[src["아이템그룹"].astype(str).isin(seli)]
-        if sela and "연차" in src.columns:
-            src = src[src["연차"].astype(str).isin(sela)]
-        if sels and "시즌명" in src.columns:
-            src = src[src["시즌명"].astype(str).isin(sels)]
-        if selb and "브랜드명" in src.columns:
-            src = src[src["브랜드명"].astype(str).isin(selb)]
+    base = cur if selpd == "조회기간" else cur_y
+    if base is not None and not base.empty:
+        if seli and "아이템그룹" in base.columns:
+            base = base[base["아이템그룹"].astype(str).isin(seli)]
+        if sela and "연차" in base.columns:
+            base = base[base["연차"].astype(str).isin(sela)]
+        if sels and "시즌명" in base.columns:
+            base = base[base["시즌명"].astype(str).isin(sels)]
+        if selb and "브랜드명" in base.columns:
+            base = base[base["브랜드명"].astype(str).isin(selb)]
+
+    # 블록 = (제목, 데이터). 매장 미선택 = 전체 1개 블록, 선택 = 매장마다 1개 블록(선택한 순서대로)
+    if selch and base is not None and not base.empty:
+        _chs = base["_채널"].astype(str)
+        groups = [(c, base[_chs == c]) for c in selch]
+    else:
+        groups = [("전체", base)]
+    blocks = []
     try:
-        det, tot = _best_item_table(src, selsort)
+        for name, sub in groups:
+            det, tot = _best_item_table(sub, selsort)
+            blocks.append((name, det, tot))
     except Exception as ex:                                       # noqa: BLE001
         st.error(f"BEST 상품 표를 만드는 중 오류가 났어요 — 이 문구를 그대로 전달해 주세요.\n\n"
                  f"`{type(ex).__name__}: {ex}`")
         return
-    if det.empty:
+    if all(det.empty for _, det, _ in blocks):
         st.info("선택한 조건에 해당하는 판매 데이터가 없어요.")
         return
 
-    total_n = len(det)
-    shown = det.head(int(topn))
-    disp = _best_fmt(shown, tot)
-    _ch_txt = "전체" if not selch else (", ".join(selch) if len(selch) <= 3
-                                       else f"{', '.join(selch[:3])} 외 {len(selch) - 3}개")
+    n = int(topn)
+    _ch_txt = "전체" if not selch else ", ".join(selch)
     _flt = [f"{nm}: {'·'.join(v)}" for nm, v in (("아이템", seli), ("연차", sela), ("시즌", sels), ("브랜드", selb)) if v]
+    _cnt = " / ".join(f"{len(d):,}" for _, d, _ in blocks)
     h1, h2 = st.columns([5, 1])
     h1.markdown(
         f"<div class='perf-title'><b>매장별 BEST 상품</b> "
         f"<span style='color:#888;font-size:0.8rem;font-weight:400;'>"
         f"(유통: {_ch_txt} · {_pd_txt[selpd]}{' · ' + ' / '.join(_flt) if _flt else ''} · "
-        f"품번 {total_n:,}개 중 {selsort} 많은 순 {len(shown):,}개)</span>"
+        f"품번 {_cnt}개 중 {selsort} 많은 순 {n:,}개)</span>"
         f"<span style='float:right;color:#888;font-weight:400;font-size:0.78rem;white-space:nowrap;'>"
         f"[금액: 원 / VAT+]</span></div>", unsafe_allow_html=True)
-    # 엑셀은 전체 품번 — 화면과 같은 함수·같은 서식(룰11·13)
-    h2.download_button("⬇ 엑셀(전체)", table_excel_bytes(_best_fmt(det, tot), "매장별 BEST 상품"),
+    # 엑셀은 전체 품번 — 화면과 같은 함수·같은 서식(룰11·13). 매장 여러 개면 '매장' 칸을 붙여 위아래로 이어 붙임
+    _xl = []
+    for name, det, tot in blocks:
+        if det.empty:
+            continue
+        f = _best_fmt(det, tot)
+        if len(blocks) > 1:
+            f.insert(0, "매장", name)
+        _xl.append(f)
+    h2.download_button("⬇ 엑셀(전체)", table_excel_bytes(pd.concat(_xl), "매장별 BEST 상품"),
                        file_name=f"매장별BEST상품_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
                        key="cb_best_dl", use_container_width=True)
-    # 항목57(261216): 품번 옆 상품 이미지 칸(화면 전용 — 엑셀은 위 그대로 이미지 없이)
+    # 항목57(261216): 품번 옆 상품 이미지 칸(화면 전용 — 엑셀엔 이미지 없음). 여러 매장 품번을 한 번에 조회
     try:
-        _th = get_thumbs(shown["품번"].tolist())
+        _th = get_thumbs([p for _, d, _ in blocks for p in d["품번"].head(n).tolist()])
     except Exception:                                             # noqa: BLE001
         _th = {}
-    disp.insert(0, "이미지", [_thumb_cell(p, _th.get(str(p).strip().upper(), "")) for p in disp["품번"]])
-    sty = disp.style.set_properties(**{"text-align": "right"})
-    sty = sty.set_properties(subset=["품번", "아이템"], **{"text-align": "left"})
-    sty = sty.set_properties(subset=["이미지"], **{"text-align": "center", "padding": "2px 4px",
-                                                    "width": "40px"})
-    render_styled_table(sty)   # 룰6: 첫 행(=합계) 노란 강조
+    multi = len(blocks) > 1
+    cols = st.columns(len(blocks)) if multi else [st.container()]
+    for col, (name, det, tot) in zip(cols, blocks):
+        with col:
+            if multi or selch:
+                # 첨부 목업처럼 표 위에 검정 바 + 매장명
+                st.markdown(f"<div style='background:#111;color:#fff;text-align:center;font-weight:700;"
+                            f"font-size:1.05rem;padding:6px 0;margin:4px 0 6px;border-radius:4px;'>{name}</div>",
+                            unsafe_allow_html=True)
+            if det.empty:
+                st.info("판매 데이터가 없어요.")
+                continue
+            disp = _best_fmt(det.head(n), tot)
+            disp.insert(0, "이미지", [_thumb_cell(p, _th.get(str(p).strip().upper(), "")) for p in disp["품번"]])
+            sty = disp.style.set_properties(**{"text-align": "right"})
+            sty = sty.set_properties(subset=["품번", "아이템"], **{"text-align": "left"})
+            sty = sty.set_properties(subset=["이미지"], **{"text-align": "center", "padding": "2px 4px",
+                                                            "width": "40px"})
+            render_styled_table(sty)   # 룰6: 첫 행(=합계) 노란 강조
+    _more = max(len(d) for _, d, _ in blocks) > n
     st.caption("※ A표와 같은 조회 조건(기간·브랜드·연차·시즌·담당)이 적용된 데이터에서, 여기서 고른 유통 채널·"
-               "아이템·연차·시즌·브랜드로 한 번 더 좁혀요. 유통 채널을 여러 개 고르면 합산해서 순위를 매겨요. "
-               "맨 윗줄 합계는 화면 표시 개수와 무관하게 선택 조건 전체 기준이에요. "
-               "택가합계=최초가×수량 합 · 평균판매가=실판가합계÷판매수량 · 평균할인율=1−실판가합계÷택가합계. "
-               "반품은 수량·금액에서 차감돼요. 이미지는 자사몰(stco.co.kr) 대표이미지이고, 클릭하면 상세페이지가 "
-               "새 탭으로 열려요('없음' = 자사몰 미등록·판매종료 품번)."
-               + (f" 화면엔 상위 {len(shown):,}개만 보여요 — 나머지 {total_n - len(shown):,}개는 '⬇ 엑셀(전체)'로 받아주세요."
-                  if total_n > len(shown) else ""))
+               "아이템·연차·시즌·브랜드로 한 번 더 좁혀요. 유통 채널은 최대 3개까지 고를 수 있고, 여러 개를 고르면 "
+               "매장별 BEST가 옆으로 나란히 나와요(합산 아님). 각 표의 맨 윗줄 합계는 화면 표시 개수와 무관하게 "
+               "그 매장 전체 기준이에요. 평균판매가=실판가합계÷판매수량 · 평균할인율=1−실판가합계÷택가합계"
+               "(택가=최초가×수량). 반품은 수량·금액에서 차감돼요. 이미지는 자사몰(stco.co.kr) 대표이미지이고, "
+               "클릭하면 상세페이지가 새 탭으로 열려요('없음' = 자사몰 미등록·판매종료 품번)."
+               + (f" 화면엔 상위 {n:,}개만 보여요 — 전체는 '⬇ 엑셀(전체)'로 받아주세요." if _more else ""))
 
 
 def render_channel_brand(df):
