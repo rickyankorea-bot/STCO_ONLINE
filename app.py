@@ -1015,6 +1015,7 @@ MENU_DASH = "📊 종합 대시보드"
 MENU_WEEK = "📋 주간현황 분석"   # 260820 명칭 변경 (구 '주간회의 보고자료')
 MENU_FLAG = "📅 연차·아이템 세부분석"
 MENU_CHAN = "📈 유통별 세부 분석"
+MENU_BEST = "🏆 매장별 BEST 상품"   # 항목60(261216) 신설 — 유통별 세부 분석의 B표를 별도 메뉴로
 MENU_CATMIX = "🧵 복종별 판매비중 분석"
 MENU_DAILY = "📆 일별 매출 추세"   # 항목34(261011) 신설 — Analysis 5번째
 MENU_MONTHLY = "🗓️ 월간 매출 현황"   # 항목35(261011) 신설 — Analysis 6번째
@@ -1024,7 +1025,7 @@ MENU_RTN  = "🔄 반품률 분석"
 MENU_SET  = "🧩 SET/단품 판매 분석"
 MENU_PRICE = "💰 최저가 관리"   # 260820 신설 — 외부몰 최저가 행사 원장·캘린더·최저가 체크·네이버 체크
 MENU_ADSIM = "🧮 자사몰 광고비 시뮬레이션"   # 항목39(261011) 신설 — 궁금한 것 4번째(매출 DB와 무관한 계산기)
-MENUS = [MENU_DASH, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
+MENUS = [MENU_DASH, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
          MENU_INV, MENU_TRND, MENU_RTN, MENU_SET, MENU_PRICE, MENU_ADSIM]
 
 # 사이드바 메뉴 3개 카테고리 구분 (2026-08-20, 중태님 확정 이미지 기준)
@@ -1032,7 +1033,7 @@ MENUS = [MENU_DASH, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_CATMIX, MENU_DAILY, ME
 #   그룹별 radio 1개씩 두고, 선택은 세션 "nav_menu" 한 곳에만 보관(디스패치 로직은 기존 그대로).
 MENU_GROUPS = [
     (None,        [MENU_DASH]),
-    ("Analysis",  [MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY]),
+    ("Analysis",  [MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY]),
     ("노가다 금지", [MENU_INV, MENU_PRICE]),
     ("궁금한 것",  [MENU_TRND, MENU_RTN, MENU_SET, MENU_ADSIM]),
 ]
@@ -2784,8 +2785,9 @@ _BEST_SORTS = {"판매수량": ["q", "r"], "실판가합계": ["r", "q"]}
 #   다음부터는 DB에서 꺼내 쓰기만 함(재조회 없음). '없음' 판정은 3일 뒤 한 번 더 시도(신규 등록 대비).
 #   네트워크 오류는 저장하지 않음(다음 조회 때 다시 시도). 화면에만 쓰고 엑셀엔 넣지 않는다.
 # 항목59: 카드형(100×120 표시)으로 바뀌어 썸네일을 160×192로 키움 → 새 테이블(v2)로 다시 쌓는다(구 테이블은 미사용)
-THUMB_TABLE = "product_thumbs_v2"
-_THUMB_W, _THUMB_H = 160, 192          # 화면엔 100×120으로 표시
+# 항목60(261216): 해상도 상향 요청 — 240×288 WebP q80(표시 104×125의 약 2.3배, 장당 약 12~18KB) → v3 테이블
+THUMB_TABLE = "product_thumbs_v3"
+_THUMB_W, _THUMB_H = 240, 288
 _THUMB_NONE_RETRY_DAYS = 3
 _THUMB_UA = {"User-Agent": "Mozilla/5.0 (STCO online-ERP thumbnail fetcher)"}
 _MALL_DETAIL = "https://www.stco.co.kr/detail/index/{}"
@@ -2827,7 +2829,7 @@ def _thumb_fetch_one(code):
             im = im.convert("RGB")
             im.thumbnail((_THUMB_W, _THUMB_H), Image.LANCZOS)
             buf = io.BytesIO()
-            im.save(buf, "WEBP", quality=70, method=4)
+            im.save(buf, "WEBP", quality=80, method=5)
             return code, url, "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode(), "ok"
         except Exception:                                         # noqa: BLE001
             continue
@@ -2908,6 +2910,7 @@ def _thumb_cell(code, uri):
 
 _BEST_CARD_CSS = """
 <style>
+.bc-wrap{margin-top:14px;}
 .bc-row{display:flex;align-items:stretch;gap:10px;margin:0 0 12px;}
 .bc-lab{flex:0 0 96px;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;
     text-align:center;font-weight:600;font-size:1.0rem;line-height:1.35;padding:8px 6px;word-break:keep-all;}
@@ -3011,73 +3014,46 @@ def _best_fmt(det, tot):
     return disp
 
 
-def _render_store_best(cur, cur_y, s, e, y_start):
-    """B. 매장별 BEST 상품 본체 — 위 블록 주석 참고. cur=조회기간, cur_y=연간누계(둘 다 조회 폼 필터 적용 후)."""
-    st.markdown("### B. 매장별 BEST 상품")
+def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
+    """매장별 BEST 상품 본체. cur=조회기간, cur_y=연간누계(둘 다 상단 조회 폼 필터 적용 후).
+
+    항목60(261216): 별도 메뉴(🏆 매장별 BEST 상품)로 분리. 브랜드·연차·시즌·아이템·매장 담당은 상단 조회 폼으로
+    올렸고(중복 필터 제거), 여기엔 바로 반영되는 보기 옵션(유통 채널·기간·순위 기준·표시 개수)만 남김.
+    flt_txt = 상단 폼에서 고른 필터 요약 리스트(제목 줄 표시용).
+    """
     pool = cur_y if (cur_y is not None and not cur_y.empty) else cur
     if pool is None or pool.empty or "_채널" not in pool.columns:
         st.info("표시할 판매 데이터가 없어요.")
         return
 
-    def _opts(col, key=None):
-        vals = set()
-        for f in (cur, cur_y):
-            if f is not None and not f.empty and col in f.columns:
-                vals |= {str(v) for v in f[col].dropna().unique()}
-        vals -= {"", "nan", "None"}
-        return sorted(vals, key=key) if key else sorted(vals)
-
-    # 유통 채널 선택지 = A표의 매장 행과 같은 기준(_채널), 연간누계 실판매금액 큰 순(A표 기본 정렬과 동일)
+    # 유통 채널 선택지 = 상단 조건(매장 담당 포함)에 맞는 매장만, 연간누계 실판매금액 큰 순
     _rev = pool.groupby(pool["_채널"].astype(str), observed=True)["_매출액"].sum().sort_values(ascending=False)
     ch_opts = [c for c in _rev.index if c not in ("", "nan", "None")]
-    ch_opts += [c for c in _opts("_채널") if c not in set(ch_opts)]
-    grp_opts = ([g for g in ITEMGROUP_ORDER if g in set(_opts("아이템그룹"))]
-                + [g for g in _opts("아이템그룹") if g not in ITEMGROUP_ORDER])
-    age_opts = _opts("연차", key=_age_sort_key)
-    sea_opts = _opts("시즌명")
-    br_opts = _opts("브랜드명")
-    # 조회 폼 조건이 바뀌어 선택지에서 사라진 값이 세션에 남아 있으면 미리 걸러낸다(위젯 오류 방지)
-    for _k, _o in (("cb_best_ch", ch_opts), ("cb_best_item", grp_opts), ("cb_best_age", age_opts),
-                   ("cb_best_season", sea_opts), ("cb_best_brand", br_opts)):
-        _v = st.session_state.get(_k)
-        if _v:
-            _keep = [x for x in _v if x in _o]
-            if len(_keep) != len(_v):
-                st.session_state[_k] = _keep
+    if cur is not None and not cur.empty and "_채널" in cur.columns:
+        ch_opts += [c for c in sorted({str(v) for v in cur["_채널"].dropna().unique()})
+                    if c not in set(ch_opts) and c not in ("", "nan", "None")]
+    # 조회 조건이 바뀌어 선택지에서 사라진 매장, 최대 개수 초과분은 미리 걸러낸다(위젯 오류 방지)
+    _v = st.session_state.get("cb_best_ch")
+    if _v:
+        _keep = [x for x in _v if x in ch_opts][:_BEST_MAX_STORES]
+        if _keep != list(_v):
+            st.session_state["cb_best_ch"] = _keep
 
     _pd_txt = {"조회기간": f"조회기간 ({s.month:02d}/{s.day:02d}~{e.month:02d}/{e.day:02d})",
                "연간누계": f"연간누계 ({y_start.month:02d}/{y_start.day:02d}~{e.month:02d}/{e.day:02d})"}
-    # 261007 수정: 조건을 st.form에서 꺼냈다 — 고르는 즉시 표에 반영된다(A표의 정렬·금액 필터와 같은 방식).
-    # 처음엔 '🔍 BEST 상품 보기' 버튼을 눌러야 반영되는 폼이었는데, 유통 채널을 골라 놓고 버튼을 안 누르면
-    # 선택칸엔 2개 매장이 보이는데 표는 여전히 전체 매장 기준이라 "선택이 안 먹는다"로 보였다(중태님 리포트).
-    # 항목58(261216): 매장은 최대 3개 — 2~3개를 고르면 매장별 BEST 표가 옆으로 나란히(합산 아님).
-    _v = st.session_state.get("cb_best_ch")
-    if _v and len(_v) > _BEST_MAX_STORES:                         # 예전 세션에 4개 이상 남아 있으면 앞 3개만
-        st.session_state["cb_best_ch"] = list(_v)[:_BEST_MAX_STORES]
-    b1, b2, b3, b4 = st.columns([2.0, 2.2, 1.3, 0.8])
+    # 보기 옵션 — 고르는 즉시 반영(🔍 조회 불필요). 261007 교훈: 폼 안에 두면 '선택이 안 먹는다'로 보였다.
+    st.markdown("<div style='font-size:0.85rem;color:#666;margin:6px 0 2px;'>보기 옵션 "
+                "<span style='color:#999;'>(고르는 즉시 반영 — 🔍 조회 다시 누를 필요 없어요)</span></div>",
+                unsafe_allow_html=True)
+    b1, b2, b3, b4 = st.columns([2.6, 1.9, 1.3, 0.8])
     selch = b1.multiselect(f"유통 채널 (최대 {_BEST_MAX_STORES}개 · 매장마다 한 줄 · 비우면 전체)", ch_opts,
-                           default=[], placeholder="전체", key="cb_best_ch", max_selections=_BEST_MAX_STORES)
+                           placeholder="전체", key="cb_best_ch", max_selections=_BEST_MAX_STORES)
     selpd = b2.radio("기간", ["조회기간", "연간누계"], horizontal=True, key="cb_best_pd",
                      format_func=lambda o: _pd_txt[o])
     selsort = b3.radio("순위 기준", list(_BEST_SORTS), horizontal=True, key="cb_best_sort")
-    # 항목58: 기본 표시 개수 30 → 10
     topn = b4.number_input("표시 개수", min_value=5, max_value=500, value=10, step=5, key="cb_best_n")
-    c1, c2, c3, c4 = st.columns(4)
-    seli = c1.multiselect("아이템(그룹)", grp_opts, default=[], placeholder="전체", key="cb_best_item")
-    sela = c2.multiselect("연차", age_opts, default=[], placeholder="전체", key="cb_best_age")
-    sels = c3.multiselect("시즌", sea_opts, default=[], placeholder="전체", key="cb_best_season")
-    selb = c4.multiselect("브랜드", br_opts, default=[], placeholder="전체", key="cb_best_brand")
-
+    _flt = list(flt_txt or [])
     base = cur if selpd == "조회기간" else cur_y
-    if base is not None and not base.empty:
-        if seli and "아이템그룹" in base.columns:
-            base = base[base["아이템그룹"].astype(str).isin(seli)]
-        if sela and "연차" in base.columns:
-            base = base[base["연차"].astype(str).isin(sela)]
-        if sels and "시즌명" in base.columns:
-            base = base[base["시즌명"].astype(str).isin(sels)]
-        if selb and "브랜드명" in base.columns:
-            base = base[base["브랜드명"].astype(str).isin(selb)]
 
     # 블록 = (제목, 데이터). 매장 미선택 = 전체 1개 블록, 선택 = 매장마다 1개 블록(선택한 순서대로)
     if selch and base is not None and not base.empty:
@@ -3100,7 +3076,6 @@ def _render_store_best(cur, cur_y, s, e, y_start):
 
     n = int(topn)
     _ch_txt = "전체" if not selch else ", ".join(selch)
-    _flt = [f"{nm}: {'·'.join(v)}" for nm, v in (("아이템", seli), ("연차", sela), ("시즌", sels), ("브랜드", selb)) if v]
     _cnt = " / ".join(f"{len(d):,}" for _, d, _ in blocks)
     h1, h2 = st.columns([5, 1])
     h1.markdown(
@@ -3128,16 +3103,90 @@ def _render_store_best(cur, cur_y, s, e, y_start):
     except Exception:                                             # noqa: BLE001
         _th = {}
     # 항목59(261216): 표 대신 매장별 가로 카드 줄(최대 7줄) — 중태님 목업. 미선택이면 '전체' 1줄.
-    st.markdown(_BEST_CARD_CSS + "".join(_best_card_row(name, det, tot, _th, n) for name, det, tot in blocks),
+    st.markdown(_BEST_CARD_CSS + '<div class="bc-wrap">'
+                + "".join(_best_card_row(name, det, tot, _th, n) for name, det, tot in blocks) + "</div>",
                 unsafe_allow_html=True)
     _more = max(len(d) for _, d, _ in blocks) > n
-    st.caption("※ A표와 같은 조회 조건(기간·브랜드·연차·시즌·담당)이 적용된 데이터에서, 여기서 고른 유통 채널·"
-               "아이템·연차·시즌·브랜드로 한 번 더 좁혀요. 유통 채널은 최대 7개까지 고를 수 있고, 매장마다 BEST가 "
-               "가로 한 줄로 나와요(합산 아님 · 옆으로 스크롤). 카드 정보 = 품번 / 판매수량 / 실판가합계 / "
-               "평균판매가 (평균할인율). 왼쪽 검정 칸 아래 작은 숫자 = 그 매장 전체 판매수량·실판가합계. 평균판매가=실판가합계÷판매수량 · 평균할인율=1−실판가합계÷택가합계"
-               "(택가=최초가×수량). 반품은 수량·금액에서 차감돼요. 이미지는 자사몰(stco.co.kr) 대표이미지이고, "
-               "클릭하면 상세페이지가 새 탭으로 열려요('없음' = 자사몰 미등록·판매종료 품번)."
+    st.caption("※ 위 🔍 조회 조건(기간·브랜드·연차·시즌·아이템·매장 담당)이 적용된 데이터에서, 보기 옵션의 유통 채널을 "
+               "최대 7개까지 골라 매장마다 BEST를 가로 한 줄로 보여줘요(합산 아님 · 옆으로 스크롤). "
+               "카드 정보 = 품번 / 기간 판매수량 / 기간 실판가 / 평균실판가 (할인율). 왼쪽 검정 칸 아래 작은 숫자 = "
+               "그 매장 전체 판매수량·실판가합계. 할인율=1−실판가합계÷택가합계(택가=최초가×수량). 반품은 수량·금액에서 "
+               "차감돼요. 이미지는 자사몰(stco.co.kr) 대표이미지이고, 클릭하면 상세페이지가 새 탭으로 열려요 "
+               "('이미지 없음' = 자사몰 미등록·판매종료 품번)."
                + (f" 화면엔 매장마다 상위 {n:,}개만 보여요 — 전체는 '⬇ 엑셀(전체)'로 받아주세요." if _more else ""))
+
+
+def render_store_best_menu(df):
+    """항목60(261216): 🏆 매장별 BEST 상품 — 유통별 세부 분석의 B표를 별도 메뉴로 분리.
+
+    상단 조회 폼 = 유통별 세부 분석과 같은 구성(조회기간 시작·종료 / 브랜드·연차·시즌 / 매장 담당) + 아이템(그룹).
+    🔍 조회로 데이터 범위를 정하고, 아래 보기 옵션(유통 채널 최대 7개·기간·순위·표시 개수)은 즉시 반영.
+    매장 담당을 고르면 유통 채널 선택지가 그 담당 매장으로 좁혀진다.
+    """
+    st.subheader("🏆 매장별 BEST 상품")
+    if df.empty or "_판매일" not in df.columns or df["_판매일"].notna().sum() == 0:
+        st.info("데이터를 먼저 적재하세요.")
+        return
+    master = load_master()
+    if not master.empty and "담당자" in master.columns:
+        _mgr_map = dict(zip(master["매장코드"].astype(str).str.strip(),
+                            master["담당자"].astype(str).str.strip()))
+        mgr = df["매장코드"].astype(str).str.strip().map(_mgr_map)
+    else:
+        mgr = pd.Series(None, index=df.index, dtype="object")
+    dmin, dmax = df["_판매일"].min().date(), df["_판매일"].max().date()
+    default_start = (pd.to_datetime(dmax) - pd.Timedelta(days=6)).date()
+
+    def _u(col, key=None):
+        if col not in df.columns:
+            return []
+        v = {str(x) for x in df[col].dropna().unique()} - {"", "nan", "None"}
+        return sorted(v, key=key) if key else sorted(v)
+
+    st.caption("매장별로 많이 팔린 상품을 자사몰 이미지와 함께 보여드려요 · 금액 원(VAT+) · 기본기간=최근 1주")
+    with st.form("bst_form"):
+        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=year_end_of(dmax),
+                               key="bst_rng", hint="기본: 최근 1주")
+        f1, f2, f3, f4 = st.columns(4)
+        selb = f1.multiselect("브랜드별", _u("브랜드명"), default=[], placeholder="전체", key="bst_brand")
+        sela = f2.multiselect("연차별", _u("연차", _age_sort_key), default=[], placeholder="전체", key="bst_age")
+        sels = f3.multiselect("시즌별", _u("시즌명"), default=[], placeholder="전체", key="bst_season")
+        _grp = _u("아이템그룹")
+        _grp = [g for g in ITEMGROUP_ORDER if g in set(_grp)] + [g for g in _grp if g not in ITEMGROUP_ORDER]
+        seli = f4.multiselect("아이템(그룹)", _grp, default=[], placeholder="전체", key="bst_item")
+        _mans = sorted({str(m).strip() for m in mgr.dropna().astype(str)
+                        if str(m).strip() and str(m).strip().lower() not in ("nan", "none")})
+        g1, _g2 = st.columns([1, 3])
+        selm = g1.multiselect("매장 담당", _mans, default=[], placeholder="전체", key="bst_mgr",
+                              help="고르면 아래 '유통 채널' 선택지가 그 담당 매장으로 좁혀져요.")
+        run = st.form_submit_button("🔍 조회", type="primary")
+    if _need_search("bst_go", run):
+        st.caption("조건을 고르고 🔍 조회를 눌러주세요. 조회 후 아래에서 유통 채널(최대 7개)·기간·순위 기준·"
+                   "표시 개수를 바로 바꿔볼 수 있어요.")
+        return
+    if not (isinstance(rng, (list, tuple)) and len(rng) == 2):
+        st.info("기간(시작~끝)을 선택하세요.")
+        return
+    s, e = pd.to_datetime(rng[0]), pd.to_datetime(rng[1])
+    beyond_upload_note(e, dmax)   # 항목38
+    y_start = e.replace(month=1, day=1)
+    m = (df["_판매일"] >= min(s, y_start)) & (df["_판매일"] <= e)
+    if selb and "브랜드명" in df.columns:
+        m &= df["브랜드명"].astype(str).isin(selb)
+    if sela and "연차" in df.columns:
+        m &= df["연차"].astype(str).isin(sela)
+    if sels and "시즌명" in df.columns:
+        m &= df["시즌명"].astype(str).isin(sels)
+    if seli and "아이템그룹" in df.columns:
+        m &= df["아이템그룹"].astype(str).isin(seli)
+    if selm:
+        m &= mgr.astype(str).str.strip().isin(selm)
+    base = df[m]
+    cur = base[(base["_판매일"] >= s) & (base["_판매일"] <= e)]
+    cur_y = base[(base["_판매일"] >= y_start) & (base["_판매일"] <= e)]
+    flt = [f"{nm}: {'·'.join(map(str, v))}" for nm, v in
+           (("브랜드", selb), ("연차", sela), ("시즌", sels), ("아이템", seli), ("담당", selm)) if v]
+    _render_store_best(cur, cur_y, s, e, y_start, flt_txt=flt)
 
 
 def render_channel_brand(df):
@@ -3190,12 +3239,9 @@ def render_channel_brand(df):
         perf_table(_empty, _empty, "_채널", None, "유통채널별 매출현황", "cb_ch_preview",
                    extra=("담당자", {}), month=(_empty, _empty),
                    blk_labels=("조회기간", "연간누계"), extra_rows=_preview_mgr_rows, preview=True)
-        # 항목31(261006): B. 매장별 BEST 상품도 실계산이 필요해 안내만.
-        st.markdown("### B. 매장별 BEST 상품")
-        st.caption("위 A표와 같은 조회 조건에서, 선택한 유통 채널(복수 선택 가능)에서 많이 팔린 상품을 "
-                   "품번별로 순서대로 보여드려요(아이템·연차·시즌·브랜드 필터) — 🔍 조회 후 표시돼요.")
-        # 260831: C. 채널별 추세 분석은 실계산이 필요해 미리보기 스켈레톤이 없음 — 안내만.
-        st.markdown("### C. 채널별 추세 분석")
+        # 항목60(261216): 매장별 BEST 상품은 별도 메뉴(🏆 매장별 BEST 상품)로 분리 → B=채널별 추세, C=브랜드별
+        # 260831: B. 채널별 추세 분석은 실계산이 필요해 미리보기 스켈레톤이 없음 — 안내만.
+        st.markdown("### B. 채널별 추세 분석")
         st.caption("최근 X주/X개월의 매출 순위 변동과 이동평균 매출 추세 기울기로 추세가 좋은 "
                    "매장과 나쁜 매장을 나눠 보여드려요 — 🔍 조회 후 표시돼요.")
         perf_table(_empty, _empty, "브랜드명", None, "브랜드별 매출현황", "cb_br_preview",
@@ -3293,14 +3339,13 @@ def render_channel_brand(df):
                "금액 필터에 걸러진 매장도 G.TOTAL·담당자별 TOTAL 합계엔 그대로 포함돼요(표시만 숨김). "
                "담당자 미지정 매장은 담당자별 TOTAL 어디에도 안 잡히지만 G.TOTAL엔 포함돼요.")
 
-    # ── 항목31(261006, 중태님 요청): B. 매장별 BEST 상품 — A표와 채널별 추세 분석 사이 신설 ──
-    _render_store_best(cur, cur_y, s, e, y_start)
+    # 항목60(261216): B. 매장별 BEST 상품은 별도 메뉴(MENU_BEST, render_store_best_menu)로 분리됨.
 
     # ── 260831(중태님 요청): C. 채널별 추세 분석(구 B) — 261006 재번호, 브랜드별은 D ──
     # 항목38: 추세 분석의 주/월 구간은 실제 데이터가 있는 마지막 날짜까지만(미래 빈 구간이 0으로 잡혀 추세가 꺾이지 않게)
     _render_channel_trend(base, min(e, pd.Timestamp(dmax)), chan_mgr)
 
-    st.markdown("### D. 브랜드별")
+    st.markdown("### C. 브랜드별")
     perf_table(cur, prev, "브랜드명", None, "브랜드별 매출현황", "cb_br", cy=cy_cb)
 
 
@@ -12548,7 +12593,7 @@ def main():
         return
 
     # 항목47: 전년대비를 보는 분석 메뉴에서만 매장통합(SD157→SD182 등) 적용 — 원본 df(캐시)는 그대로
-    if menu in (MENU_DASH, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY, MENU_TRND):
+    if menu in (MENU_DASH, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY, MENU_TRND):
         df, _applied47 = apply_store_merge(df)
         store_merge_note(_applied47)
 
@@ -12561,6 +12606,8 @@ def main():
         render_flagship(df)
     elif menu == MENU_CHAN:
         render_channel_brand(df)
+    elif menu == MENU_BEST:
+        render_store_best_menu(df)
     elif menu == MENU_CATMIX:
         render_category_mix(df)
     elif menu == MENU_DAILY:
