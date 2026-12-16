@@ -3032,22 +3032,28 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
     if cur is not None and not cur.empty and "_채널" in cur.columns:
         ch_opts += [c for c in sorted({str(v) for v in cur["_채널"].dropna().unique()})
                     if c not in set(ch_opts) and c not in ("", "nan", "None")]
-    # 조회 조건이 바뀌어 선택지에서 사라진 매장, 최대 개수 초과분은 미리 걸러낸다(위젯 오류 방지)
-    _v = st.session_state.get("cb_best_ch")
-    if _v:
-        _keep = [x for x in _v if x in ch_opts][:_BEST_MAX_STORES]
-        if _keep != list(_v):
-            st.session_state["cb_best_ch"] = _keep
-
     _pd_txt = {"조회기간": f"조회기간 ({s.month:02d}/{s.day:02d}~{e.month:02d}/{e.day:02d})",
                "연간누계": f"연간누계 ({y_start.month:02d}/{y_start.day:02d}~{e.month:02d}/{e.day:02d})"}
     # 보기 옵션 — 고르는 즉시 반영(🔍 조회 불필요). 261007 교훈: 폼 안에 두면 '선택이 안 먹는다'로 보였다.
     st.markdown("<div style='font-size:0.85rem;color:#666;margin:6px 0 2px;'>보기 옵션 "
                 "<span style='color:#999;'>(고르는 즉시 반영 — 🔍 조회 다시 누를 필요 없어요)</span></div>",
                 unsafe_allow_html=True)
-    b1, b2, b3, b4 = st.columns([2.6, 1.9, 1.3, 0.8])
-    selch = b1.multiselect(f"유통 채널 (최대 {_BEST_MAX_STORES}개 · 매장마다 한 줄 · 비우면 전체)", ch_opts,
-                           placeholder="전체", key="cb_best_ch", max_selections=_BEST_MAX_STORES)
+    # 항목61(261216): 유통 채널 multiselect(빨간 칩) → 매장 1~7 기본 선택칸(selectbox) 7개.
+    #   칸마다 매장 1개, '— 선택 안 함'이면 비움. 전부 비우면 '전체' 1줄. 같은 매장을 두 칸에 고르면 한 번만.
+    #   조회 조건(매장 담당 등)이 바뀌어 선택지에서 사라진 매장은 그 칸을 자동으로 비운다.
+    _NONE = "— 선택 안 함"
+    slot_opts = [_NONE] + ch_opts
+    for i in range(1, _BEST_MAX_STORES + 1):
+        k = f"cb_best_s{i}"
+        if st.session_state.get(k) not in (None, *slot_opts):
+            st.session_state[k] = _NONE
+    st.markdown("<div style='font-size:0.85rem;margin:2px 0 -6px;'>유통 채널 "
+                f"<span style='color:#999;'>(최대 {_BEST_MAX_STORES}개 · 매장마다 한 줄 · 전부 비우면 전체)</span>"
+                "</div>", unsafe_allow_html=True)
+    sc = st.columns(_BEST_MAX_STORES)
+    picked = [sc[i - 1].selectbox(f"매장 {i}", slot_opts, key=f"cb_best_s{i}") for i in range(1, _BEST_MAX_STORES + 1)]
+    selch = list(dict.fromkeys(p for p in picked if p and p != _NONE))
+    b2, b3, b4, _bsp = st.columns([2.2, 1.6, 0.9, 2.3])
     selpd = b2.radio("기간", ["조회기간", "연간누계"], horizontal=True, key="cb_best_pd",
                      format_func=lambda o: _pd_txt[o])
     selsort = b3.radio("순위 기준", list(_BEST_SORTS), horizontal=True, key="cb_best_sort")
