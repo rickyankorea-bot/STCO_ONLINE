@@ -3035,9 +3035,6 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
     _pd_txt = {"조회기간": f"조회기간 ({s.month:02d}/{s.day:02d}~{e.month:02d}/{e.day:02d})",
                "연간누계": f"연간누계 ({y_start.month:02d}/{y_start.day:02d}~{e.month:02d}/{e.day:02d})"}
     # 보기 옵션 — 고르는 즉시 반영(🔍 조회 불필요). 261007 교훈: 폼 안에 두면 '선택이 안 먹는다'로 보였다.
-    st.markdown("<div style='font-size:0.85rem;color:#666;margin:6px 0 2px;'>보기 옵션 "
-                "<span style='color:#999;'>(고르는 즉시 반영 — 🔍 조회 다시 누를 필요 없어요)</span></div>",
-                unsafe_allow_html=True)
     # 항목61(261216): 유통 채널 multiselect(빨간 칩) → 매장 1~7 기본 선택칸(selectbox) 7개.
     #   칸마다 매장 1개, '— 선택 안 함'이면 비움. 전부 비우면 '전체' 1줄. 같은 매장을 두 칸에 고르면 한 번만.
     #   조회 조건(매장 담당 등)이 바뀌어 선택지에서 사라진 매장은 그 칸을 자동으로 비운다.
@@ -3047,9 +3044,14 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
         k = f"cb_best_s{i}"
         if st.session_state.get(k) not in (None, *slot_opts):
             st.session_state[k] = _NONE
-    st.markdown("<div style='font-size:0.85rem;margin:2px 0 -6px;'>유통 채널 "
+    # 항목62(261216): '보기 옵션'·'유통 채널' 안내를 한 블록으로 합치고 음수 여백 제거(글씨 겹침 수정)
+    st.markdown("<div style='margin:14px 0 4px;line-height:1.6;'>"
+                "<div style='font-size:0.95rem;font-weight:600;color:#1d1d1f;'>보기 옵션 "
+                "<span style='font-size:0.78rem;font-weight:400;color:#999;'>"
+                "(고르는 즉시 반영 — 🔍 조회 다시 누를 필요 없어요)</span></div>"
+                "<div style='font-size:0.85rem;color:#444;'>유통 채널 "
                 f"<span style='color:#999;'>(최대 {_BEST_MAX_STORES}개 · 매장마다 한 줄 · 전부 비우면 전체)</span>"
-                "</div>", unsafe_allow_html=True)
+                "</div></div>", unsafe_allow_html=True)
     sc = st.columns(_BEST_MAX_STORES)
     picked = [sc[i - 1].selectbox(f"매장 {i}", slot_opts, key=f"cb_best_s{i}") for i in range(1, _BEST_MAX_STORES + 1)]
     selch = list(dict.fromkeys(p for p in picked if p and p != _NONE))
@@ -11125,6 +11127,128 @@ def promo_load():
     return df
 
 
+# ── 항목63 (261217): 행사 원본 엑셀 보관 — 확정 행사 스케쥴 막대 클릭 시 바로 다운로드 ──────
+#   다른 담당이 타 채널 행사 내용을 미리 보고 자기 채널 행사를 기획할 수 있도록, '외부몰 행사 확정'
+#   폼을 등록할 때 업로드한 엑셀 원본을 그대로 DB에 보관한다(base64 TEXT — Supabase/SQLite 공용,
+#   첫 사용 시 테이블 자동 생성). 파일 ↔ 행사 연결은 그 업로드에 들어 있던 전 행의 _pkey 목록으로 한다
+#   (중복으로 건너뛴 행도 포함 → 같은 행사를 수정본으로 재업로드하면 최신 파일이 연결됨).
+#   이 기능 도입 전에 등록된 행사는 원본이 없으므로 클릭 시 '원본 없음' 안내만 표시.
+PROMO_FILE_TABLE = "promo_files"
+PROMO_FILE_COLS = ["_fkey", "파일명", "행사명", "행사키목록", "업로드자", "업로드자명",
+                   "업로드시각", "파일크기", "파일데이터"]
+_PM_FILE_MAX = 15 * 1024 * 1024   # 15MB 초과 파일은 보관하지 않음(행사 등록은 정상 진행)
+
+
+def _pm_ensure_file_table(conn):
+    q = '"'
+    defs = ", ".join(f'{q}{c}{q} TEXT' for c in PROMO_FILE_COLS if c != "_fkey")
+    conn.exec_driver_sql(
+        f'CREATE TABLE IF NOT EXISTS {q}{PROMO_FILE_TABLE}{q} ({q}_fkey{q} TEXT PRIMARY KEY, {defs})')
+
+
+def promo_file_save(data, fname, event_name, keys):
+    """업로드 원본 엑셀 보관. 같은 내용 파일은 1건만(내용 md5 기준) — 행사키목록만 최신으로 갱신.
+    return 'saved' | 'updated' | 'too_big' | 'error'."""
+    import base64
+    if not data:
+        return "error"
+    if len(data) > _PM_FILE_MAX:
+        return "too_big"
+    fkey = hashlib.md5(data).hexdigest()
+    user = st.session_state.get("auth_user", "") or ""
+    name = st.session_state.get("auth_name", "") or ""
+    ts = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+    klist = ",".join(sorted(set(k for k in keys if k)))
+    eng = get_engine()
+    ph = "%s" if eng.dialect.name == "postgresql" else "?"
+    try:
+        with eng.begin() as conn:
+            _pm_ensure_file_table(conn)
+            hit = conn.exec_driver_sql(
+                f'SELECT "_fkey" FROM "{PROMO_FILE_TABLE}" WHERE "_fkey" = {ph}', (fkey,)).fetchall()
+            if hit:
+                conn.exec_driver_sql(
+                    f'UPDATE "{PROMO_FILE_TABLE}" SET "행사키목록" = {ph}, "행사명" = {ph}, '
+                    f'"파일명" = {ph}, "업로드시각" = {ph} WHERE "_fkey" = {ph}',
+                    (klist, event_name, fname, ts, fkey))
+                return "updated"
+            cols_sql = ", ".join('"' + c + '"' for c in PROMO_FILE_COLS)
+            conn.exec_driver_sql(
+                f'INSERT INTO "{PROMO_FILE_TABLE}" ({cols_sql}) '
+                f'VALUES ({", ".join([ph] * len(PROMO_FILE_COLS))})',
+                (fkey, fname, event_name, klist, user, name, ts, str(len(data)),
+                 base64.b64encode(data).decode("ascii")))
+        return "saved"
+    except Exception:
+        return "error"
+
+
+def promo_file_meta():
+    """보관 파일 목록(파일 내용 제외) — 스케쥴 막대 ↔ 파일 매칭용."""
+    eng = get_engine()
+    try:
+        with eng.begin() as conn:
+            _pm_ensure_file_table(conn)
+            return pd.read_sql(
+                f'SELECT "_fkey", "파일명", "행사명", "행사키목록", "업로드자명", "업로드자", '
+                f'"업로드시각" FROM "{PROMO_FILE_TABLE}"', conn)
+    except Exception:
+        return pd.DataFrame(columns=[c for c in PROMO_FILE_COLS if c != "파일데이터"])
+
+
+def promo_file_get(fkey):
+    """보관 파일 1건의 원본 bytes. 없으면 None."""
+    import base64
+    eng = get_engine()
+    ph = "%s" if eng.dialect.name == "postgresql" else "?"
+    try:
+        with eng.begin() as conn:
+            _pm_ensure_file_table(conn)
+            r = conn.exec_driver_sql(
+                f'SELECT "파일데이터" FROM "{PROMO_FILE_TABLE}" WHERE "_fkey" = {ph}', (fkey,)).fetchone()
+        return base64.b64decode(r[0]) if r and r[0] else None
+    except Exception:
+        return None
+
+
+def _pm_file_for_keys(meta, pkeys):
+    """행사(막대)에 속한 _pkey들과 겹치는 보관 파일 중 가장 최근 것 1건(Series). 없으면 None."""
+    if meta is None or meta.empty or not pkeys:
+        return None
+    ks = set(pkeys)
+    m = meta[meta["행사키목록"].fillna("").map(lambda t: bool(ks & set(str(t).split(","))))]
+    if m.empty:
+        return None
+    return m.sort_values("업로드시각", ascending=False).iloc[0]
+
+
+def _pm_auto_download(data, fname, token):
+    """클릭 직후 브라우저 다운로드를 자동 실행(별도 버튼 클릭 없이). token이 바뀔 때만 1회 실행."""
+    import base64
+    import json as _json
+    b64 = base64.b64encode(data).decode("ascii")
+    components.html(f"""
+<script>
+(function(){{
+  try {{
+    const b = atob("{b64}");
+    const u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    const blob = new Blob([u], {{type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}});
+    // iframe 안에서의 다운로드는 브라우저가 막는 경우가 있어, 같은 출처인 앱 본문(부모 문서)에서 실행
+    let doc = document, win = window;
+    try {{ if (window.parent && window.parent.document) {{ doc = window.parent.document; win = window.parent; }} }} catch (e) {{}}
+    const url = win.URL.createObjectURL(new win.Blob([u], {{type: blob.type}}));
+    const a = doc.createElement("a");
+    a.href = url; a.download = {_json.dumps(fname)}; a.style.display = "none";
+    doc.body.appendChild(a); a.click();
+    setTimeout(function(){{ win.URL.revokeObjectURL(url); a.remove(); }}, 4000);
+  }} catch (e) {{}}
+}})();
+/* {token} */
+</script>""", height=0)
+
+
 def promo_delete(pkeys):
     if not pkeys:
         return 0
@@ -11389,7 +11513,7 @@ def _pm_gantt(view, d_from, d_to, today_iso):
     return fig
 
 
-def _pm_sched_gantt(view, d_from, d_to, today_iso, mgr):
+def _pm_sched_gantt(view, d_from, d_to, today_iso, mgr, return_sched=False):
     """📆 확정 행사 스케쥴 간트(메뉴1, 260821 신설 — 중태님 예시 엑셀 이미지 기준):
     행 = [매장명 | 담당자 | 행사명], 막대 1개 = 행사(같은 매장·행사명·기간 묶음),
     막대 안 = '최대할인율 XX%, {품번} {가격}원' — 그 행사에서 할인율이 가장 큰 품번과
@@ -11414,13 +11538,15 @@ def _pm_sched_gantt(view, d_from, d_to, today_iso, mgr):
             "_s": pd.Timestamp(s), "_e": pd.Timestamp(e) + pd.Timedelta(days=1),
             "행라벨": f"{name} | {mgr.get(str(code).strip(), '')} | {str(ev).strip() or '(행사명 미입력)'}",
             "막대표기": f"최대할인율 {dtxt}, {top['품번']}{ptxt}",
-            "기간": f"{s} ~ {e}", "품번수": len(grp)})
+            "기간": f"{s} ~ {e}", "품번수": len(grp),
+            "_pkeys": list(grp["_pkey"].astype(str)) if "_pkey" in grp.columns else []})
     sched = pd.DataFrame(rows).sort_values(["_s", "매장명", "행사명"]).reset_index(drop=True)
     sched["_rowid"] = sched["행라벨"] + "|" + sched.index.astype(str)
     fig = px.timeline(
         sched, x_start="_s", x_end="_e", y="_rowid", color="매장명", text="막대표기",
         hover_data={"행사명": True, "기간": True, "품번수": True,
-                    "_s": False, "_e": False, "_rowid": False})
+                    "_s": False, "_e": False, "_rowid": False},
+        custom_data=["_rowid"])
     # 260821 수정: 막대 안 글씨는 항상 동일 크기(13px) — 막대가 짧아 안 들어가면 밖으로 표기
     fig.update_traces(textposition="auto", insidetextanchor="middle",
                       textfont=dict(size=13),
@@ -11442,7 +11568,10 @@ def _pm_sched_gantt(view, d_from, d_to, today_iso, mgr):
         height=max(320, 38 * len(sched) + 150),
         margin=dict(l=10, r=10, t=60, b=10),
         showlegend=False,   # 260821 수정: 범례 삭제 — 행 라벨에 매장명이 이미 있어 불필요
-        plot_bgcolor="white")
+        plot_bgcolor="white",
+        clickmode="event+select")   # 항목63: 막대 클릭 → 원본 엑셀 다운로드
+    if return_sched:
+        return fig, sched
     return fig
 
 
@@ -11541,10 +11670,17 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
                 if st.button("② 원장에 행사 등록", type="primary", use_container_width=True,
                              key="pm_confirm_btn", disabled=not ev_name.strip()):
                     res = promo_insert(rows1, ev_name.strip())
+                    # 항목63: 업로드 원본 엑셀 보관 → 스케쥴 막대 클릭 시 누구나 다운로드
+                    fres = promo_file_save(up1.getvalue(), up1.name, ev_name.strip(),
+                                           [_pm_key(r) for r in rows1])
+                    ftxt = {"saved": " · 원본 엑셀 보관 완료",
+                            "updated": " · 원본 엑셀 보관(동일 파일 갱신)",
+                            "too_big": " · ⚠️ 원본 엑셀이 15MB를 넘어 보관하지 못했어요",
+                            "error": " · ⚠️ 원본 엑셀 보관 실패"}.get(fres, "")
                     st.session_state["pm_flash"] = True
                     st.session_state["pm_flash_msg"] = (
                         f"행사 등록 완료 ✅ 신규 {res['inserted']:,}건 · "
-                        f"중복 건너뜀 {res['skipped']:,}건")
+                        f"중복 건너뜀 {res['skipped']:,}건" + ftxt)
                     st.rerun()
             elif not errs1:
                 st.info("폼에서 읽을 데이터 행이 없어요 — 회색 영역을 채워서 올려주세요.")
@@ -11554,7 +11690,9 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
         st.markdown("##### 📆 확정 행사 스케쥴")
         st.caption("등록 완료된 행사 계획을 간트차트로 보여줘요 — 행 = **매장명 | 담당자 | 행사명**, "
                    "막대 안 = 그 행사의 **최대할인율**과 최대할인 품번·실질판매가, 노란 세로선 = 오늘. "
-                   "같은 매장·행사명·기간으로 등록된 품번들은 막대 1개로 묶여요(품번 수는 마우스 오버로 확인).")
+                   "같은 매장·행사명·기간으로 등록된 품번들은 막대 1개로 묶여요(품번 수는 마우스 오버로 확인). "
+                   "**막대를 클릭하면 그 행사를 등록할 때 올린 엑셀 원본이 바로 다운로드돼요** — "
+                   "타 채널 행사 내용을 미리 보고 내 채널 행사를 기획할 때 활용하세요.")
         if ledger.empty:
             st.info("아직 등록된 행사가 없어요 — 위에서 '외부몰 행사 확정' 폼을 올려 시작해 주세요.")
         else:
@@ -11570,8 +11708,61 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
                 if sub.empty:
                     st.info("선택한 기간에 걸치는 행사가 없어요.")
                 else:
-                    st.plotly_chart(_pm_sched_gantt(sub, sch_from, sch_to, today_iso, _mgr_d),
-                                    use_container_width=True)
+                    _fig_s, _sched = _pm_sched_gantt(sub, sch_from, sch_to, today_iso, _mgr_d,
+                                                     return_sched=True)
+                    # 항목63: 막대 클릭 → 원본 엑셀 자동 다운로드. 클릭을 받으면 결과를 세션에 담고
+                    #   차트 key를 바꿔 즉시 rerun → 선택이 깨끗이 초기화된 차트에서 다운로드 실행.
+                    #   (같은 막대를 다시 눌러도 또 받을 수 있고, 다른 조작 시 재다운로드 없음)
+                    _ver = st.session_state.get("pm_sch_ver", 0)
+                    _ev = st.plotly_chart(_fig_s, use_container_width=True, key=f"pm_sch_chart_{_ver}",
+                                          on_select="rerun", selection_mode="points")
+                    _pts = []
+                    try:
+                        _pts = list(_ev.selection.points) if _ev and _ev.selection else []
+                    except Exception:
+                        _pts = []
+                    if _pts:
+                        _p = _pts[0]
+                        _rid = None
+                        _cd = _p.get("customdata") if isinstance(_p, dict) else None
+                        if isinstance(_cd, (list, tuple)) and _cd:
+                            _rid = _cd[0]
+                        if _rid is None and isinstance(_p, dict):
+                            _rid = _p.get("y")
+                        _hit = _sched[_sched["_rowid"] == _rid]
+                        _res = {"kind": "miss"}
+                        if not _hit.empty:
+                            _row = _hit.iloc[0]
+                            _f = _pm_file_for_keys(promo_file_meta(), _row["_pkeys"])
+                            _res = {"kind": "nofile", "행사명": _row["행사명"]}
+                            if _f is not None:
+                                _res = {"kind": "file", "fkey": _f["_fkey"],
+                                        "fname": str(_f["파일명"] or f"{_row['행사명']}.xlsx"),
+                                        "info": f"{_row['행라벨']} · {_row['기간']} · 올린 사람 "
+                                                f"{_f['업로드자명'] or _f['업로드자']} · {_f['업로드시각']}"}
+                        st.session_state["pm_sch_pending"] = _res
+                        st.session_state["pm_sch_ver"] = _ver + 1
+                        st.rerun()
+                    _res = st.session_state.pop("pm_sch_pending", None)
+                    if _res:
+                        if _res["kind"] == "miss":
+                            st.warning("클릭한 막대의 행사를 찾지 못했어요 — 다시 한 번 눌러 주세요.")
+                        elif _res["kind"] == "nofile":
+                            st.info(f"📂 '{_res['행사명']}' 행사는 원본 엑셀이 없어요 — 원본 보관 "
+                                    "기능(2026-12-17) 이전에 등록된 행사예요. 등록한 담당자에게 "
+                                    "파일을 요청하거나, 같은 폼을 다시 업로드하면 원본이 연결돼요.")
+                        else:
+                            _data = promo_file_get(_res["fkey"])
+                            if _data is None:
+                                st.warning("원본 파일을 불러오지 못했어요 — 잠시 후 다시 눌러 주세요.")
+                            else:
+                                _pm_auto_download(_data, _res["fname"], f"{_res['fkey']}-{_ver}")
+                                st.success(f"📥 **{_res['fname']}** 다운로드를 시작했어요 — {_res['info']}")
+                                st.download_button("자동으로 안 받아졌다면 여기를 눌러 주세요",
+                                                   data=_data, file_name=_res["fname"],
+                                                   mime="application/vnd.openxmlformats-"
+                                                        "officedocument.spreadsheetml.sheet",
+                                                   key=f"pm_sch_dl_{_ver}")
 
         st.divider()
         st.markdown("##### 📍 금일 품번별 최저가 현황")
