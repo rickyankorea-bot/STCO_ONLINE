@@ -4152,6 +4152,24 @@ def render_category_mix(df):
                "포함되지만 목록에서는 제외) · 순위=표시된 매장 안에서 매출 큰 순 · "
                "복종 열은 총매출 큰 순으로 정렬돼요" + _mgr_note + ".")
 
+    # ── 항목71(261218) 복종별 추세 분석 — 항목73(261218): 맨 아래 → 2번째(두 표 사이)로 이동. 자기 🔍 조회 때만 계산 ──
+    # 항목72(261218): 섹션 자체 조회기간 — 위 조건(날짜 제외)은 그대로, 날짜만 섹션 기간으로 다시 거름(조회 때만 실행)
+    def _trend_base(ts, te):
+        b = d[(d["_판매일"] >= ts) & (d["_판매일"] <= te)]
+        if selb and "브랜드명" in b.columns:
+            b = b[b["브랜드명"].isin(selb)]
+        if seli and "아이템그룹" in b.columns:
+            b = b[b["아이템그룹"].astype(str).isin(seli)]
+        if sela and "연차" in b.columns:
+            b = b[b["연차"].isin(sela)]
+        if sels and "시즌명" in b.columns:
+            b = b[b["시즌명"].isin(sels)]
+        if selm and "_담당자" in b.columns:
+            b = b[b["_담당자"].astype(str).str.strip().isin(selm)]
+        return b.assign(_복종=b["아이템"].astype(str).str.strip().str.upper().map(cat_map).fillna("기타"))
+
+    _render_catmix_item_trend(_trend_base, level, s, e, run, dmin, dmax, _year_end)
+
     # ── [수정6] 담당별 전년대비 복종 비중 변화 (2026-08-09 신규) ──────────────
     # 표1과 동일한 행 구성(G.TOTAL·매장담당별 합계·SD065·개별 매장)을 "{전년} 라벨"/"{올해} 라벨"/
     # "ㄴ증감" 3행씩으로 쌓아 전년 동기간 대비 변화를 보여줌. 전년 동기간 계산은 이 앱의 기존 관행
@@ -4285,23 +4303,6 @@ def render_category_mix(df):
                "% 열: %p 차이 · 초록=증가 빨강=감소 · 순위는 각 연도 자체 매출 100만원 이상 매장 "
                "모집단 안에서 따로 계산(연도별로 달라질 수 있어요, 전년에 없던 매장은 \"–\").")
 
-    # ── 항목71(261218): 아이템별 판매 추세 — 맨 아래 섹션, 자기 🔍 조회 버튼을 눌렀을 때만 계산 ──
-    # 항목72(261218): 섹션 자체 조회기간 — 위 조건(날짜 제외)은 그대로, 날짜만 섹션 기간으로 다시 거름(조회 때만 실행)
-    def _trend_base(ts, te):
-        b = d[(d["_판매일"] >= ts) & (d["_판매일"] <= te)]
-        if selb and "브랜드명" in b.columns:
-            b = b[b["브랜드명"].isin(selb)]
-        if seli and "아이템그룹" in b.columns:
-            b = b[b["아이템그룹"].astype(str).isin(seli)]
-        if sela and "연차" in b.columns:
-            b = b[b["연차"].isin(sela)]
-        if sels and "시즌명" in b.columns:
-            b = b[b["시즌명"].isin(sels)]
-        if selm and "_담당자" in b.columns:
-            b = b[b["_담당자"].astype(str).str.strip().isin(selm)]
-        return b.assign(_복종=b["아이템"].astype(str).str.strip().str.upper().map(cat_map).fillna("기타"))
-
-    _render_catmix_item_trend(_trend_base, level, s, e, run, dmin, dmax, _year_end)
 
 
 # 항목71(261218, 중태님 요청): 🧵 복종별 판매비중 분석 맨 아래 '아이템별 판매 추세'
@@ -4367,8 +4368,8 @@ def _cmtr_fmt(num, metric, view):
 def _render_catmix_item_trend(make_base, level, s, e, top_run, dmin, dmax, year_end):
     """make_base(시작, 끝) → 위 조건(날짜 제외)을 적용한 거래행. s·e = 위 조회기간(섹션 기간의 기본값)."""
     st.markdown("---")
-    st.markdown(f"### 📈 아이템별 판매 추세 ({level} 기준)")
-    st.caption("위에서 조회한 조건(브랜드·아이템·시즌·연차·담당·통합보기·카테고리 기준) 그대로, 아이템별 판매가 월·주마다 "
+    st.markdown(f"### 복종별 추세 분석 ({level} 기준)")
+    st.caption("위에서 조회한 조건(브랜드·아이템·시즌·연차·담당·통합보기·카테고리 기준) 그대로, 복종별 판매가 월·주마다 "
                "어떻게 변하는지 보여줘요. 기간은 이 섹션에서 따로 정할 수 있어요(기본 = 위 조회기간). "
                "이 섹션은 아래 🔍 조회를 눌렀을 때만 계산해요.")
     if top_run:                                    # 위쪽 조회를 다시 누르면 이전 결과는 비우고 기간도 위 기간으로
@@ -4394,7 +4395,7 @@ def _render_catmix_item_trend(make_base, level, s, e, top_run, dmin, dmax, year_
         try:
             num = cmtr_compute(make_base(ts, te), unit, met, view, ts, e_cur)
         except Exception as ex:                                       # noqa: BLE001
-            st.error(f"아이템별 판매 추세를 만드는 중 오류가 났어요 — `{type(ex).__name__}: {ex}`")
+            st.error(f"복종별 추세 분석을 만드는 중 오류가 났어요 — `{type(ex).__name__}: {ex}`")
             return
         st.session_state["cm_tr_res"] = {"num": num, "unit": unit, "met": met, "view": view,
                                          "level": level, "s": ts, "e": e_cur}
@@ -4409,14 +4410,14 @@ def _render_catmix_item_trend(make_base, level, s, e, top_run, dmin, dmax, year_
     unit_txt = ("%" if view == "비중(%)" else ("개" if met == "판매수량" else "백만원"))
     disp = _cmtr_fmt(num, met, view)
     h1, h2 = st.columns([5, 1])
-    h1.markdown(f"##### 아이템별 {unit} {met} {'비중' if view == '비중(%)' else ''} "
+    h1.markdown(f"##### 복종별 {unit} {met} {'비중' if view == '비중(%)' else ''} "
                 f"<span style='color:#888;font-size:0.8rem;font-weight:400;'>"
                 f"({res['s'].date()} → {res['e'].date()} · {res['level']})</span>"
                 f"<span style='float:right;color:#888;font-weight:400;font-size:0.78rem;'>"
                 f"[{'비중' if view == '비중(%)' else ('수량' if met == '판매수량' else '금액')}: {unit_txt}"
                 f"{' / VAT+' if (met == '판매금액' and view == '값') else ''}]</span>", unsafe_allow_html=True)
-    h2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"아이템별추세_{unit}_{met}"),
-                       file_name=f"아이템별판매추세_{unit}_{met}_{view.replace('(%)', '')}_"
+    h2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"복종별추세_{unit}_{met}"),
+                       file_name=f"복종별추세분석_{unit}_{met}_{view.replace('(%)', '')}_"
                                  f"{res['s'].date()}_{res['e'].date()}.xlsx",
                        mime=XLSX_MIME, key="cm_tr_dl", use_container_width=True)
     nper = len(num.columns) - 1
