@@ -3934,21 +3934,27 @@ def render_category_mix(df):
     with st.form("cm_form"):
         rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=_year_end,
                                key="cm_rng", hint=f"기본: 최근 1주 · {dmax.year}-12-31까지 선택 가능")
-        cmx, cm0, cm1, cm2, cm3, cm4 = st.columns([0.9, 1.1, 1, 1, 1, 1])
+        # 항목69(261217): 2줄 = 비교 기준 · 카테고리 기준 나란히 / 3줄 = 브랜드 · 아이템(신규) · 시즌 · 연차 · 담당
+        cmx, cm0, _cmsp = st.columns([1, 1, 3])
         metric = cmx.radio("비교 기준", CATMIX_METRICS, horizontal=True, key="cm_metric")
         level = cm0.radio("카테고리 기준", CATMIX_CAT_LEVELS, horizontal=True, key="cm_level")
         # [수정7] 담당별 필터 추가 — 공통룰10(브랜드/연차/시즌) 4번째 필터, 빈칸=전체
         brands = sorted(d["브랜드명"].dropna().unique()) if "브랜드명" in d.columns else []
         ages = sorted(d["연차"].dropna().unique(), key=_age_sort_key) if "연차" in d.columns else []
         seasons = sorted(d["시즌명"].dropna().unique()) if "시즌명" in d.columns else []
+        _grps = ({str(x) for x in d["아이템그룹"].dropna().unique()} - {"", "nan", "None"}
+                 if "아이템그룹" in d.columns else set())
+        items = [g for g in ITEMGROUP_ORDER if g in _grps] + sorted(g for g in _grps if g not in ITEMGROUP_ORDER)
+        cm1, cmi, cm3, cm2, cm4 = st.columns(5)
         selb = cm1.multiselect("브랜드별", brands, default=[], placeholder="전체", key="cm_brand")
-        sela = cm2.multiselect("연차별", ages, default=[], placeholder="전체", key="cm_age")
+        seli = cmi.multiselect("아이템(그룹)", items, default=[], placeholder="전체", key="cm_item")
         sels = cm3.multiselect("시즌별", seasons, default=[], placeholder="전체", key="cm_season")
+        sela = cm2.multiselect("연차별", ages, default=[], placeholder="전체", key="cm_age")
         selm = cm4.multiselect("담당별", _mans, default=[], placeholder="전체", key="cm_mgr")
         if not _mans:
             st.caption("※ 매장 기준정보(담당자)가 없어 담당별 필터가 비어 있어요 — 사이드바에서 매장 기준정보를 업로드하면 채워져요.")
         # 항목68(261217): 주간현황(항목49·50)과 같은 매장 통합보기 — 두 표(판매비중·전년대비) 모두 적용
-        mg1, mg2, mg3 = st.columns([1, 1, 2])
+        mg1, mg2 = st.columns(2)
         nvm = mg1.checkbox("네이버 통합보기 (SD 네이버스토어 + SD N오늘배송 → 네이버합계)", key="cm_nvmerge")
         cpm = mg2.checkbox("쿠팡 통합보기 (SD 쿠팡(그로스) + SD 쿠팡 → 쿠팡합계)", key="cm_cpmerge")
         run = st.form_submit_button("🔍 조회", type="primary")
@@ -4002,6 +4008,8 @@ def render_category_mix(df):
     base = d[(d["_판매일"] >= s) & (d["_판매일"] <= e)]
     if selb and "브랜드명" in base.columns:
         base = base[base["브랜드명"].isin(selb)]
+    if seli and "아이템그룹" in base.columns:     # 항목69: 아이템(그룹) 필터
+        base = base[base["아이템그룹"].astype(str).isin(seli)]
     if sela and "연차" in base.columns:
         base = base[base["연차"].isin(sela)]
     if sels and "시즌명" in base.columns:
@@ -4148,6 +4156,8 @@ def render_category_mix(df):
     prev_base = d[(d["_판매일"] >= ps) & (d["_판매일"] <= pe)]
     if selb and "브랜드명" in prev_base.columns:
         prev_base = prev_base[prev_base["브랜드명"].isin(selb)]
+    if seli and "아이템그룹" in prev_base.columns:     # 항목69: 아이템(그룹) 필터
+        prev_base = prev_base[prev_base["아이템그룹"].astype(str).isin(seli)]
     if sela and "연차" in prev_base.columns:
         prev_base = prev_base[prev_base["연차"].isin(sela)]
     if sels and "시즌명" in prev_base.columns:
