@@ -3051,7 +3051,7 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
                 "<span style='font-size:0.78rem;font-weight:400;color:#999;'>"
                 "(고르는 즉시 반영 — 🔍 조회 다시 누를 필요 없어요)</span></div>"
                 "<div style='font-size:0.85rem;color:#444;'>유통 채널 "
-                f"<span style='color:#999;'>(최대 {_BEST_MAX_STORES}개 · 매장마다 한 줄 · 전부 비우면 전체)</span>"
+                f"<span style='color:#999;'>(최대 {_BEST_MAX_STORES}개 · 맨 윗줄 '전체'는 항상 고정 · 고른 매장은 그 아래 한 줄씩)</span>"
                 "</div></div>", unsafe_allow_html=True)
     sc = st.columns(_BEST_MAX_STORES)
     picked = [sc[i - 1].selectbox(f"매장 {i}", slot_opts, key=f"cb_best_s{i}") for i in range(1, _BEST_MAX_STORES + 1)]
@@ -3064,12 +3064,12 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
     _flt = list(flt_txt or [])
     base = cur if selpd == "조회기간" else cur_y
 
-    # 블록 = (제목, 데이터). 매장 미선택 = 전체 1개 블록, 선택 = 매장마다 1개 블록(선택한 순서대로)
+    # 블록 = (제목, 데이터). 항목67(261217): '전체' 블록은 매장 선택과 무관하게 항상 맨 윗줄 고정,
+    #   그 아래로 선택한 매장마다 1개 블록(선택한 순서대로). 전체 = 상단 조회 조건에 맞는 모든 매장 합계.
+    groups = [("전체", base)]
     if selch and base is not None and not base.empty:
         _chs = base["_채널"].astype(str)
-        groups = [(c, base[_chs == c]) for c in selch]
-    else:
-        groups = [("전체", base)]
+        groups += [(c, base[_chs == c]) for c in selch]
     blocks = []
     try:
         for name, sub in groups:
@@ -3084,7 +3084,7 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
         return
 
     n = int(topn)
-    _ch_txt = "전체" if not selch else ", ".join(selch)
+    _ch_txt = "전체" if not selch else "전체 + " + ", ".join(selch)
     _cnt = " / ".join(f"{len(d):,}" for _, d, _ in blocks)
     h1, h2 = st.columns([5, 1])
     h1.markdown(
@@ -3117,7 +3117,7 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
                 unsafe_allow_html=True)
     _more = max(len(d) for _, d, _ in blocks) > n
     st.caption("※ 위 🔍 조회 조건(기간·브랜드·연차·시즌·아이템·매장 담당)이 적용된 데이터에서, 보기 옵션의 유통 채널을 "
-               "최대 7개까지 골라 매장마다 BEST를 가로 한 줄로 보여줘요(합산 아님 · 옆으로 스크롤). "
+               "최대 7개까지 골라 매장마다 BEST를 가로 한 줄로 보여줘요(맨 윗줄 '전체'는 항상 고정 · 매장 줄은 합산 아님 · 옆으로 스크롤). "
                "카드 정보 = 품번 / 기간 판매수량 / 기간 실판가 / 평균실판가 (할인율). 왼쪽 검정 칸 아래 작은 숫자 = "
                "그 매장 전체 판매수량·실판가합계. 할인율=1−실판가합계÷택가합계(택가=최초가×수량). 반품은 수량·금액에서 "
                "차감돼요. 이미지는 자사몰(stco.co.kr) 대표이미지이고, 클릭하면 상세페이지가 새 탭으로 열려요 "
@@ -3156,7 +3156,7 @@ def render_store_best_menu(df):
     with st.form("bst_form"):
         rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=year_end_of(dmax),
                                key="bst_rng", hint="기본: 최근 1주")
-        f1, f2, f3, f4 = st.columns(4)
+        f1, f2, f3, f4, f5 = st.columns(5)   # 항목67(261217): 매장 담당을 같은 줄 5번째 칸으로
         selb = f1.multiselect("브랜드별", _u("브랜드명"), default=[], placeholder="전체", key="bst_brand")
         sela = f2.multiselect("연차별", _u("연차", _age_sort_key), default=[], placeholder="전체", key="bst_age")
         sels = f3.multiselect("시즌별", _u("시즌명"), default=[], placeholder="전체", key="bst_season")
@@ -3165,8 +3165,7 @@ def render_store_best_menu(df):
         seli = f4.multiselect("아이템(그룹)", _grp, default=[], placeholder="전체", key="bst_item")
         _mans = sorted({str(m).strip() for m in mgr.dropna().astype(str)
                         if str(m).strip() and str(m).strip().lower() not in ("nan", "none")})
-        g1, _g2 = st.columns([1, 3])
-        selm = g1.multiselect("매장 담당", _mans, default=[], placeholder="전체", key="bst_mgr",
+        selm = f5.multiselect("매장 담당", _mans, default=[], placeholder="전체", key="bst_mgr",
                               help="고르면 아래 '유통 채널' 선택지가 그 담당 매장으로 좁혀져요.")
         run = st.form_submit_button("🔍 조회", type="primary")
     if _need_search("bst_go", run):
