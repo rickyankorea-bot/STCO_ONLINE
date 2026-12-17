@@ -11797,17 +11797,18 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
             q_pn = r1.text_input("품번 검색(부분 일치)", key="pm_q_pn")
             q_st = r2.multiselect("매장(채널)", _opts("매장명"), default=[], placeholder="전체",
                                   key="pm_q_store")
-            q_stat = r3.selectbox("상태", ["전체", "진행중", "예정", "종료"], key="pm_q_status")
+            # 항목65 (261217): 2줄 '상태' 삭제 → '담당', 3줄 '담당별' 자리 → '아이템'(품번 중카테고리)
+            q_mg = r3.multiselect("담당", _opts("_담당"), default=[], placeholder="전체", key="pm_q_mgr")
             b1, b2, b3, b4, b5, b6 = st.columns([1, 1, 1, 1, 0.75, 1.15], vertical_alignment="bottom")
             q_br = b1.multiselect("브랜드별", _opts("_브랜드"), default=[], placeholder="전체", key="pm_q_br")
             q_age = b2.multiselect("연차별", _opts("_연차", _age_sort_key), default=[], placeholder="전체",
                                    key="pm_q_age")
             q_ss = b3.multiselect("시즌별", _opts("_시즌"), default=[], placeholder="전체", key="pm_q_ss")
-            q_mg = b4.multiselect("담당별", _opts("_담당"), default=[], placeholder="전체", key="pm_q_mgr")
+            q_it = b4.multiselect("아이템", _opts("_아이템"), default=[], placeholder="전체", key="pm_q_item")
             go = b5.button("🔍 조회", type="primary", use_container_width=True, key="pm_q_go")
-            _cond = {"from": q_from, "to": q_to, "pn": q_pn, "st": list(q_st), "stat": q_stat,
-                     "br": list(q_br), "age": list(q_age), "ss": list(q_ss), "mg": list(q_mg)}
-            if go or "pm_q_applied" not in st.session_state:
+            _cond = {"from": q_from, "to": q_to, "pn": q_pn, "st": list(q_st), "mg": list(q_mg),
+                     "br": list(q_br), "age": list(q_age), "ss": list(q_ss), "it": list(q_it)}
+            if go or set(st.session_state.get("pm_q_applied", {})) != set(_cond):
                 st.session_state["pm_q_applied"] = _cond
             cnd = st.session_state["pm_q_applied"]
             view = qv
@@ -11822,9 +11823,8 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
                                                                  na=False, regex=False)]
             if cnd["st"]:
                 view = view[view["매장명"].astype(str).str.strip().isin(cnd["st"])]
-            if cnd["stat"] != "전체":
-                view = view[view["상태"] == cnd["stat"]]
-            for col, key in (("_브랜드", "br"), ("_연차", "age"), ("_시즌", "ss"), ("_담당", "mg")):
+            for col, key in (("_담당", "mg"), ("_브랜드", "br"), ("_연차", "age"), ("_시즌", "ss"),
+                             ("_아이템", "it")):
                 if cnd[key]:
                     view = view[view[col].astype(str).str.strip().isin(cnd[key])]
             view = view.sort_values(["행사시작", "품번"], ascending=[False, True])
@@ -11845,12 +11845,11 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                use_container_width=True, key="pm_q_xl", disabled=disp_q.empty)
             _flt = [f"{nm}: {'·'.join(map(str, cnd[k]))}" for nm, k in
-                    (("매장", "st"), ("브랜드", "br"), ("연차", "age"), ("시즌", "ss"), ("담당", "mg"))
+                    (("매장", "st"), ("담당", "mg"), ("브랜드", "br"), ("연차", "age"), ("시즌", "ss"),
+                     ("아이템", "it"))
                     if cnd[k]]
             if cnd["pn"].strip():
                 _flt.insert(0, f"품번: {cnd['pn'].strip()}")
-            if cnd["stat"] != "전체":
-                _flt.append(f"상태: {cnd['stat']}")
             st.caption(f"조회 결과: **{len(disp_q):,}건** · 기간 {cnd['from']} ~ {cnd['to']}"
                        + (f" · {' / '.join(_flt)}" if _flt else "")
                        + (" · ⚠️ 조건을 바꿨다면 🔍 조회를 눌러야 반영돼요" if _cond != cnd else ""))
