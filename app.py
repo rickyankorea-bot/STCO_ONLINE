@@ -3947,6 +3947,10 @@ def render_category_mix(df):
         selm = cm4.multiselect("담당별", _mans, default=[], placeholder="전체", key="cm_mgr")
         if not _mans:
             st.caption("※ 매장 기준정보(담당자)가 없어 담당별 필터가 비어 있어요 — 사이드바에서 매장 기준정보를 업로드하면 채워져요.")
+        # 항목68(261217): 주간현황(항목49·50)과 같은 매장 통합보기 — 두 표(판매비중·전년대비) 모두 적용
+        mg1, mg2, mg3 = st.columns([1, 1, 2])
+        nvm = mg1.checkbox("네이버 통합보기 (SD 네이버스토어 + SD N오늘배송 → 네이버합계)", key="cm_nvmerge")
+        cpm = mg2.checkbox("쿠팡 통합보기 (SD 쿠팡(그로스) + SD 쿠팡 → 쿠팡합계)", key="cm_cpmerge")
         run = st.form_submit_button("🔍 조회", type="primary")
     if _need_search("cm_go", run):
         return
@@ -3971,6 +3975,29 @@ def render_category_mix(df):
     if e > pd.to_datetime(dmax):
         st.caption(f"📌 종료일({e.date()})이 최신 업로드일({dmax})보다 뒤예요 — **올해는 {dmax}까지 업로드된 실적**, "
                    f"**전년은 {(s - pd.DateOffset(years=1)).date()} → {(e - pd.DateOffset(years=1)).date()} 전체**로 비교해요.")
+
+    # 항목68(261217): 네이버·쿠팡 통합보기 — 두 매장코드를 '네이버합계'/'쿠팡합계' 한 매장으로(매장명도 같게).
+    #   담당자는 행 단위로 이미 붙어 있어 담당 필터는 그대로 맞고, 담당별 합계 행용 코드→담당자 맵엔 합친 이름을 추가.
+    _mg_groups = ([(NAVER_MERGE_CODES, NAVER_MERGE_NAME)] if nvm else []) + \
+                 ([(COUPANG_MERGE_CODES, COUPANG_MERGE_NAME)] if cpm else [])
+    if _mg_groups:
+        _code = d["매장코드"].astype(str).str.strip()
+        _new_code, _new_name = _code, d["매장명"].astype(str)
+        _applied = []
+        for _codes, _nm in _mg_groups:
+            _hit = _code.isin(_codes)
+            if _hit.any():
+                _new_code = _new_code.where(~_hit, _nm)
+                _new_name = _new_name.where(~_hit, _nm)
+                _applied.append(_nm)
+            _mg = next((_mgr_map.get(c) for c in _codes if _mgr_map.get(c)), None)
+            if _mg:
+                _mgr_map[_nm] = _mg
+        d["매장코드"], d["매장명"] = _new_code, _new_name
+        if _applied:
+            st.caption("🔗 통합보기 적용 중: " + " · ".join(
+                f"{_nm} = {' + '.join(_c)}" for _c, _nm in _mg_groups if _nm in _applied)
+                + " (두 표 모두 한 매장으로 합쳐서 보여요)")
 
     base = d[(d["_판매일"] >= s) & (d["_판매일"] <= e)]
     if selb and "브랜드명" in base.columns:
