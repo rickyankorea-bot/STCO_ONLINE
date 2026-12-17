@@ -4285,6 +4285,139 @@ def render_category_mix(df):
                "% 열: %p 차이 · 초록=증가 빨강=감소 · 순위는 각 연도 자체 매출 100만원 이상 매장 "
                "모집단 안에서 따로 계산(연도별로 달라질 수 있어요, 전년에 없던 매장은 \"–\").")
 
+    # ── 항목71(261218): 아이템별 판매 추세 — 맨 아래 섹션, 자기 🔍 조회 버튼을 눌렀을 때만 계산 ──
+    _render_catmix_item_trend(base, level, s, _e_cur, run)
+
+
+# 항목71(261218, 중태님 요청): 🧵 복종별 판매비중 분석 맨 아래 '아이템별 판매 추세'
+#  · 위 조회 조건(기간·브랜드·아이템·시즌·연차·담당·통합보기·카테고리 기준)이 적용된 데이터(base) 그대로 사용
+#  · 월별/주별 · 판매금액/판매수량 · 값/비중(%) 선택 → 이 섹션의 🔍 조회를 눌러야 계산(위 조회와 자동 연동 X)
+#  · 위쪽 🔍 조회를 다시 누르면 결과를 비우고 다시 조회하라고 안내(조건이 바뀌었을 수 있어서)
+#  · 위: 표(행=아이템, 열=월/주, 첫 행 합계) / 아래: 꺾은선 그래프(합계 큰 순 상위 10개 기본)
+CMTR_UNITS = ["월별", "주별"]
+CMTR_METRICS = ["판매금액", "판매수량"]
+CMTR_VIEWS = ["값", "비중(%)"]
+_CMTR_TOP = 10
+
+
+def _cmtr_period(dates, unit):
+    """판매일 → (정렬키 Timestamp, 표시 라벨). 주별 = 월요일 시작 주(ISO), 라벨 = 주 시작일."""
+    if unit == "월별":
+        key = dates.dt.to_period("M").dt.start_time
+        return key, key.dt.strftime("%y-%m")
+    key = (dates - pd.to_timedelta(dates.dt.weekday, unit="D")).dt.normalize()
+    return key, key.dt.strftime("%m/%d주")
+
+
+def cmtr_compute(base, unit, metric, view, s=None, e=None):
+    """base(조회 조건 적용 + _복종 컬럼) → 숫자 표(행=아이템, 첫 행 '합계', 열=기간 라벨 + '합계').
+    s·e(조회 시작·실적 끝)를 주면 그 사이에 일부 날짜만 걸친 주·달 라벨 끝에 '*'를 붙인다."""
+    val = "_수량" if metric == "판매수량" else "_매출액"
+    if base is None or base.empty or val not in base.columns or "_복종" not in base.columns:
+        return pd.DataFrame()
+    key, lab = _cmtr_period(base["_판매일"], unit)
+    if s is not None and e is not None:
+        p_end = (key + pd.offsets.MonthEnd(0)) if unit == "월별" else (key + pd.Timedelta(days=6))
+        part = (key < pd.Timestamp(s).normalize()) | (p_end > pd.Timestamp(e).normalize())
+        lab = lab.where(~part, lab + "*")
+    t = pd.DataFrame({"k": key.to_numpy(), "lab": lab.to_numpy(), "item": base["_복종"].astype(str).to_numpy(),
+                      "v": pd.to_numeric(base[val], errors="coerce").fillna(0).to_numpy(dtype="float64")})
+    order = t.drop_duplicates("k").sort_values("k")["lab"].tolist()
+    piv = t.pivot_table(index="item", columns="lab", values="v", aggfunc="sum", fill_value=0.0)
+    piv = piv.reindex(columns=order, fill_value=0.0)
+    piv["합계"] = piv.sum(axis=1)
+    piv = piv.sort_values("합계", ascending=False)
+    tot = piv.sum(axis=0).rename("합계")
+    num = pd.concat([tot.to_frame().T, piv])
+    if view == "비중(%)":
+        den = tot.replace(0, np.nan)
+        num = num.div(den, axis=1).fillna(0.0) * 100
+    elif metric == "판매금액":
+        num = num / 1e6
+    num.index.name = None
+    num.columns.name = "아이템"          # 표 머리 왼쪽 위 칸에 '아이템' 표시(별도 빈 줄 없음)
+    return num
+
+
+def _cmtr_fmt(num, metric, view):
+    if view == "비중(%)":
+        f = lambda v: f"{v:.1f}%"
+    elif metric == "판매수량":
+        f = lambda v: f"{v:,.0f}"
+    else:
+        f = lambda v: f"{v:,.1f}"
+    return num.apply(lambda col: col.map(f))
+
+
+def _render_catmix_item_trend(base, level, s, e_cur, top_run):
+    st.markdown("---")
+    st.markdown(f"### 📈 아이템별 판매 추세 ({level} 기준)")
+    st.caption("위에서 조회한 조건(기간·브랜드·아이템·시즌·연차·담당·통합보기) 그대로, 아이템별 판매가 월·주마다 "
+               "어떻게 변하는지 보여줘요. 이 섹션은 아래 🔍 조회를 눌렀을 때만 계산해요.")
+    if top_run:                                    # 위쪽 조회를 다시 누르면 이전 결과는 비움
+        st.session_state.pop("cm_tr_res", None)
+    with st.form("cm_tr_form"):
+        t1, t2, t3, t4 = st.columns([1, 1, 1, 2])
+        unit = t1.radio("기간 단위", CMTR_UNITS, horizontal=True, key="cm_tr_unit")
+        met = t2.radio("기준", CMTR_METRICS, horizontal=True, key="cm_tr_metric")
+        view = t3.radio("표시", CMTR_VIEWS, horizontal=True, key="cm_tr_view",
+                        help="비중(%) = 그 달(주) 전체 판매 중 아이템이 차지하는 비율")
+        t4.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+        go_tr = t4.form_submit_button("🔍 조회", type="primary")
+    if go_tr:
+        try:
+            num = cmtr_compute(base, unit, met, view, s, e_cur)
+        except Exception as ex:                                       # noqa: BLE001
+            st.error(f"아이템별 판매 추세를 만드는 중 오류가 났어요 — `{type(ex).__name__}: {ex}`")
+            return
+        st.session_state["cm_tr_res"] = {"num": num, "unit": unit, "met": met, "view": view,
+                                         "level": level, "s": s, "e": e_cur}
+    res = st.session_state.get("cm_tr_res")
+    if not res:
+        st.info("👆 기간 단위·기준·표시를 고른 뒤 이 섹션의 **🔍 조회**를 눌러 주세요.")
+        return
+    num, unit, met, view = res["num"], res["unit"], res["met"], res["view"]
+    if num.empty or len(num) < 2:
+        st.info("이 조건에는 아이템별 판매 데이터가 없어요.")
+        return
+    unit_txt = ("%" if view == "비중(%)" else ("개" if met == "판매수량" else "백만원"))
+    disp = _cmtr_fmt(num, met, view)
+    h1, h2 = st.columns([5, 1])
+    h1.markdown(f"##### 아이템별 {unit} {met} {'비중' if view == '비중(%)' else ''} "
+                f"<span style='color:#888;font-size:0.8rem;font-weight:400;'>"
+                f"({res['s'].date()} → {res['e'].date()} · {res['level']})</span>"
+                f"<span style='float:right;color:#888;font-weight:400;font-size:0.78rem;'>"
+                f"[{'비중' if view == '비중(%)' else ('수량' if met == '판매수량' else '금액')}: {unit_txt}"
+                f"{' / VAT+' if (met == '판매금액' and view == '값') else ''}]</span>", unsafe_allow_html=True)
+    h2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"아이템별추세_{unit}_{met}"),
+                       file_name=f"아이템별판매추세_{unit}_{met}_{view.replace('(%)', '')}_"
+                                 f"{res['s'].date()}_{res['e'].date()}.xlsx",
+                       mime=XLSX_MIME, key="cm_tr_dl", use_container_width=True)
+    nper = len(num.columns) - 1
+    render_styled_table(block_border(disp.style, nper))     # '합계' 열 앞 굵은 선
+    st.caption(("※ 주별 = 월요일 시작 주(라벨 = 그 주 월요일 날짜). " if unit == "주별" else "※ 월별 = 달력 월. ")
+               + "라벨 끝 * = 조회기간(또는 업로드된 마지막 날)에 일부 날짜만 들어간 " + ("주" if unit == "주별" else "달")
+               + "라서 값이 작게 보여요. "
+               + "아이템 순서 = 기간 합계 큰 순 · 반품은 차감된 값이에요.")
+
+    # ── 그래프 (기간 합계 상위 10개 아이템 기본, 범례 클릭으로 끄고 켜기) ──
+    items = [i for i in num.index if i != "합계"]
+    picked = items[:_CMTR_TOP]
+    long = num.loc[picked, num.columns[:-1]].T
+    long.index.name = "기간"
+    long.columns.name = None
+    long = long.reset_index().melt(id_vars="기간", var_name="아이템", value_name="값")
+    fig = px.line(long, x="기간", y="값", color="아이템", markers=True,
+                  category_orders={"기간": list(num.columns[:-1]), "아이템": picked})
+    fig.update_layout(height=430, margin=dict(l=10, r=10, t=30, b=10), legend_title_text="아이템",
+                      xaxis_title=None, yaxis_title=unit_txt, hovermode="x unified",
+                      plot_bgcolor="#ffffff", paper_bgcolor="rgba(0,0,0,0)")
+    fig.update_yaxes(gridcolor="#eeeeee", ticksuffix=("%" if view == "비중(%)" else ""))
+    st.plotly_chart(fig, use_container_width=True, key="cm_tr_chart")
+    st.caption(f"※ 그래프는 기간 합계 상위 {min(_CMTR_TOP, len(items))}개 아이템"
+               + (f"(전체 {len(items)}개 중)" if len(items) > _CMTR_TOP else "")
+               + "만 그려요 · 오른쪽 범례에서 아이템 이름을 클릭하면 끄고 켤 수 있어요(더블클릭 = 그 아이템만).")
+
 
 # ==============================================================================
 # 매장(채널) 기준정보 마스터  ─ 업로드 시 전체 교체
