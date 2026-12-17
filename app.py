@@ -3935,7 +3935,8 @@ def render_category_mix(df):
         rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=_year_end,
                                key="cm_rng", hint=f"기본: 최근 1주 · {dmax.year}-12-31까지 선택 가능")
         # 항목69(261217): 2줄 = 비교 기준 · 카테고리 기준 나란히 / 3줄 = 브랜드 · 아이템(신규) · 시즌 · 연차 · 담당
-        cmx, cm0, _cmsp = st.columns([1, 1, 3])
+        # 항목70(261218): 네이버·쿠팡 통합보기 체크박스를 이 줄 오른쪽 빈자리로 올림
+        cmx, cm0, mg1, mg2 = st.columns([1, 1, 1.5, 1.5])
         metric = cmx.radio("비교 기준", CATMIX_METRICS, horizontal=True, key="cm_metric")
         level = cm0.radio("카테고리 기준", CATMIX_CAT_LEVELS, horizontal=True, key="cm_level")
         # [수정7] 담당별 필터 추가 — 공통룰10(브랜드/연차/시즌) 4번째 필터, 빈칸=전체
@@ -3954,9 +3955,12 @@ def render_category_mix(df):
         if not _mans:
             st.caption("※ 매장 기준정보(담당자)가 없어 담당별 필터가 비어 있어요 — 사이드바에서 매장 기준정보를 업로드하면 채워져요.")
         # 항목68(261217): 주간현황(항목49·50)과 같은 매장 통합보기 — 두 표(판매비중·전년대비) 모두 적용
-        mg1, mg2 = st.columns(2)
-        nvm = mg1.checkbox("네이버 통합보기 (SD 네이버스토어 + SD N오늘배송 → 네이버합계)", key="cm_nvmerge")
-        cpm = mg2.checkbox("쿠팡 통합보기 (SD 쿠팡(그로스) + SD 쿠팡 → 쿠팡합계)", key="cm_cpmerge")
+        mg1.markdown("<div style='height:44px'></div>", unsafe_allow_html=True)   # 라디오 버튼 높이에 맞춤
+        mg2.markdown("<div style='height:44px'></div>", unsafe_allow_html=True)
+        nvm = mg1.checkbox("네이버 통합보기 (네이버스토어 + N오늘배송)", key="cm_nvmerge",
+                           help="SD165 SD 네이버스토어 + SD174 SD N오늘배송 → '네이버합계' 한 매장으로 합쳐 봐요.")
+        cpm = mg2.checkbox("쿠팡 통합보기 (쿠팡(그로스) + 쿠팡)", key="cm_cpmerge",
+                           help="SD185 SD 쿠팡(그로스) + SD184 SD 쿠팡 → '쿠팡합계' 한 매장으로 합쳐 봐요.")
         run = st.form_submit_button("🔍 조회", type="primary")
     if _need_search("cm_go", run):
         return
