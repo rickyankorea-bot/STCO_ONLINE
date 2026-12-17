@@ -4024,6 +4024,27 @@ def render_category_mix(df):
         st.info("선택한 조건에 매출 데이터가 없어요.")
         return
 
+    # ── 항목71(261218) 복종별 추세 분석 — 항목74(261218): 결과 맨 위(조회 폼 바로 아래)로 이동 + 섹션 자체 중/소카테고리 선택.
+    #    자기 🔍 조회 때만 계산 ──
+    # 항목72(261218): 섹션 자체 조회기간 — 위 조건(날짜 제외)은 그대로, 날짜만 섹션 기간으로 다시 거름(조회 때만 실행)
+    def _trend_base(ts, te, lvl):
+        b = d[(d["_판매일"] >= ts) & (d["_판매일"] <= te)]
+        if selb and "브랜드명" in b.columns:
+            b = b[b["브랜드명"].isin(selb)]
+        if seli and "아이템그룹" in b.columns:
+            b = b[b["아이템그룹"].astype(str).isin(seli)]
+        if sela and "연차" in b.columns:
+            b = b[b["연차"].isin(sela)]
+        if sels and "시즌명" in b.columns:
+            b = b[b["시즌명"].isin(sels)]
+        if selm and "_담당자" in b.columns:
+            b = b[b["_담당자"].astype(str).str.strip().isin(selm)]
+        _cm = get_itemgroup_map() if lvl == "중카테고리" else get_itemgroup_map_small()
+        return b.assign(_복종=b["아이템"].astype(str).str.strip().str.upper().map(_cm).fillna("기타"))
+
+    _render_catmix_item_trend(_trend_base, level, s, e, run, dmin, dmax, _year_end)
+    st.markdown("---")   # 추세 섹션과 아래 매장별 판매비중 표 구분
+
     cat_map = get_itemgroup_map() if level == "중카테고리" else get_itemgroup_map_small()
     base = base.assign(_복종=base["아이템"].astype(str).str.strip().str.upper().map(cat_map).fillna("기타"))
 
@@ -4152,23 +4173,6 @@ def render_category_mix(df):
                "포함되지만 목록에서는 제외) · 순위=표시된 매장 안에서 매출 큰 순 · "
                "복종 열은 총매출 큰 순으로 정렬돼요" + _mgr_note + ".")
 
-    # ── 항목71(261218) 복종별 추세 분석 — 항목73(261218): 맨 아래 → 2번째(두 표 사이)로 이동. 자기 🔍 조회 때만 계산 ──
-    # 항목72(261218): 섹션 자체 조회기간 — 위 조건(날짜 제외)은 그대로, 날짜만 섹션 기간으로 다시 거름(조회 때만 실행)
-    def _trend_base(ts, te):
-        b = d[(d["_판매일"] >= ts) & (d["_판매일"] <= te)]
-        if selb and "브랜드명" in b.columns:
-            b = b[b["브랜드명"].isin(selb)]
-        if seli and "아이템그룹" in b.columns:
-            b = b[b["아이템그룹"].astype(str).isin(seli)]
-        if sela and "연차" in b.columns:
-            b = b[b["연차"].isin(sela)]
-        if sels and "시즌명" in b.columns:
-            b = b[b["시즌명"].isin(sels)]
-        if selm and "_담당자" in b.columns:
-            b = b[b["_담당자"].astype(str).str.strip().isin(selm)]
-        return b.assign(_복종=b["아이템"].astype(str).str.strip().str.upper().map(cat_map).fillna("기타"))
-
-    _render_catmix_item_trend(_trend_base, level, s, e, run, dmin, dmax, _year_end)
 
     # ── [수정6] 담당별 전년대비 복종 비중 변화 (2026-08-09 신규) ──────────────
     # 표1과 동일한 행 구성(G.TOTAL·매장담당별 합계·SD065·개별 매장)을 "{전년} 라벨"/"{올해} 라벨"/
@@ -4366,20 +4370,23 @@ def _cmtr_fmt(num, metric, view):
 
 
 def _render_catmix_item_trend(make_base, level, s, e, top_run, dmin, dmax, year_end):
-    """make_base(시작, 끝) → 위 조건(날짜 제외)을 적용한 거래행. s·e = 위 조회기간(섹션 기간의 기본값)."""
-    st.markdown("---")
-    st.markdown(f"### 복종별 추세 분석 ({level} 기준)")
-    st.caption("위에서 조회한 조건(브랜드·아이템·시즌·연차·담당·통합보기·카테고리 기준) 그대로, 복종별 판매가 월·주마다 "
-               "어떻게 변하는지 보여줘요. 기간은 이 섹션에서 따로 정할 수 있어요(기본 = 위 조회기간). "
+    """make_base(시작, 끝, 카테고리기준) → 위 조건(날짜 제외)을 적용한 거래행. s·e = 위 조회기간(섹션 기간 기본값).
+    level = 위 카테고리 기준(섹션 카테고리 기준의 기본값)."""
+    st.markdown("### 복종별 추세 분석")
+    st.caption("위에서 조회한 조건(브랜드·아이템·시즌·연차·담당·통합보기) 그대로, 복종별 판매가 월·주마다 "
+               "어떻게 변하는지 보여줘요. 기간과 카테고리 기준(중/소)은 이 섹션에서 따로 정할 수 있어요(기본 = 위 조건). "
                "이 섹션은 아래 🔍 조회를 눌렀을 때만 계산해요.")
     if top_run:                                    # 위쪽 조회를 다시 누르면 이전 결과는 비우고 기간도 위 기간으로
         st.session_state.pop("cm_tr_res", None)
         st.session_state.pop("cm_tr_rng_s", None)
         st.session_state.pop("cm_tr_rng_e", None)
+        st.session_state.pop("cm_tr_level", None)
     with st.form("cm_tr_form"):
         rng = date_range_input("조회기간", (s.date(), e.date()), min_value=dmin, max_value=year_end,
                                key="cm_tr_rng", hint="기본: 위 조회기간")
-        t1, t2, t3, t4 = st.columns([1, 1, 1, 2])
+        t0, t1, t2, t3, t4 = st.columns([1.1, 1, 1, 1, 1])
+        lvl = t0.radio("카테고리 기준", CATMIX_CAT_LEVELS, horizontal=True, key="cm_tr_level",
+                       index=CATMIX_CAT_LEVELS.index(level) if level in CATMIX_CAT_LEVELS else 0)
         unit = t1.radio("기간 단위", CMTR_UNITS, horizontal=True, key="cm_tr_unit")
         met = t2.radio("기준", CMTR_METRICS, horizontal=True, key="cm_tr_metric")
         view = t3.radio("표시", CMTR_VIEWS, horizontal=True, key="cm_tr_view",
@@ -4393,12 +4400,12 @@ def _render_catmix_item_trend(make_base, level, s, e, top_run, dmin, dmax, year_
         ts, te = pd.to_datetime(rng[0]), pd.to_datetime(rng[1])
         e_cur = min(te, pd.to_datetime(dmax))        # 올해 실적이 실제로 잡히는 끝 날짜
         try:
-            num = cmtr_compute(make_base(ts, te), unit, met, view, ts, e_cur)
+            num = cmtr_compute(make_base(ts, te, lvl), unit, met, view, ts, e_cur)
         except Exception as ex:                                       # noqa: BLE001
             st.error(f"복종별 추세 분석을 만드는 중 오류가 났어요 — `{type(ex).__name__}: {ex}`")
             return
         st.session_state["cm_tr_res"] = {"num": num, "unit": unit, "met": met, "view": view,
-                                         "level": level, "s": ts, "e": e_cur}
+                                         "level": lvl, "s": ts, "e": e_cur}
     res = st.session_state.get("cm_tr_res")
     if not res:
         st.info("👆 기간 단위·기준·표시를 고른 뒤 이 섹션의 **🔍 조회**를 눌러 주세요.")
