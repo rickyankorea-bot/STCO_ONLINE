@@ -11765,6 +11765,114 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
                                                    key=f"pm_sch_dl_{_ver}")
 
         st.divider()
+        # ── 항목64 (261217): '행사 원장 조회' → '기간 행사 상품 조회' — 조건 세분화 + 🔍 조회 · ⬇ 엑셀 ──
+        #   조건: [시작일 · 종료일](기간에 걸치는 행사) / [품번 · 매장(채널) · 상태] /
+        #         [브랜드별 · 연차별 · 시즌별 · 담당별]. 조건은 바꿔도 바로 반영되지 않고 🔍 조회를
+        #   눌렀을 때 적용(회사 ERP 방식). 처음 들어오면 기본 조건으로 바로 보여줌.
+        #   연차 = 행사시작 연도 − 상품 년도(품번 해독, 신상/1년차/…), 담당 = 매장 마스터 매핑.
+        #   ⬇ 엑셀 = 화면 표 그대로(마지막 조회 결과).
+        st.markdown("##### 🗂️ 기간 행사 상품 조회")
+        if ledger.empty:
+            st.caption("등록된 행사가 없어요.")
+        else:
+            qv = _pm_decorate(ledger)
+            qv["상태"] = [_pm_status(s_, e_, today_iso)
+                        for s_, e_ in zip(qv["행사시작"], qv["행사종료"])]
+            qv["_연차"] = year_age_series(pd.to_datetime(qv["행사시작"], errors="coerce").dt.year,
+                                          pd.to_numeric(qv["_연도"], errors="coerce"))
+            qv["_연차"] = qv["_연차"].fillna("기타").astype(str)
+            qv["_담당"] = qv["매장코드"].astype(str).str.strip().map(_mgr_d).fillna("").astype(str)
+            qv.loc[qv["_담당"].str.strip().isin(["", "nan", "None"]), "_담당"] = "(미지정)"
+
+            def _opts(col, key=None):
+                v = sorted({str(x).strip() for x in qv[col].dropna()} - {"", "nan", "None"}, key=key)
+                return v
+
+            _q_min = pd.to_datetime(qv["행사시작"], errors="coerce").min()
+            _q_def_from = _q_min.date() if pd.notna(_q_min) else today - timedelta(days=90)
+            q1, q2 = st.columns(2)
+            q_from = q1.date_input("스케쥴 시작일", value=_q_def_from, key="pm_q_from")
+            q_to = q2.date_input("스케쥴 종료일", value=today + timedelta(days=21), key="pm_q_to")
+            r1, r2, r3 = st.columns([1.2, 1.4, 1])
+            q_pn = r1.text_input("품번 검색(부분 일치)", key="pm_q_pn")
+            q_st = r2.multiselect("매장(채널)", _opts("매장명"), default=[], placeholder="전체",
+                                  key="pm_q_store")
+            q_stat = r3.selectbox("상태", ["전체", "진행중", "예정", "종료"], key="pm_q_status")
+            b1, b2, b3, b4, b5, b6 = st.columns([1, 1, 1, 1, 0.75, 1.15], vertical_alignment="bottom")
+            q_br = b1.multiselect("브랜드별", _opts("_브랜드"), default=[], placeholder="전체", key="pm_q_br")
+            q_age = b2.multiselect("연차별", _opts("_연차", _age_sort_key), default=[], placeholder="전체",
+                                   key="pm_q_age")
+            q_ss = b3.multiselect("시즌별", _opts("_시즌"), default=[], placeholder="전체", key="pm_q_ss")
+            q_mg = b4.multiselect("담당별", _opts("_담당"), default=[], placeholder="전체", key="pm_q_mgr")
+            go = b5.button("🔍 조회", type="primary", use_container_width=True, key="pm_q_go")
+            _cond = {"from": q_from, "to": q_to, "pn": q_pn, "st": list(q_st), "stat": q_stat,
+                     "br": list(q_br), "age": list(q_age), "ss": list(q_ss), "mg": list(q_mg)}
+            if go or "pm_q_applied" not in st.session_state:
+                st.session_state["pm_q_applied"] = _cond
+            cnd = st.session_state["pm_q_applied"]
+            view = qv
+            if cnd["to"] < cnd["from"]:
+                st.warning("스케쥴 종료일이 시작일보다 빨라요 — 기간을 다시 선택하고 🔍 조회를 눌러 주세요.")
+                view = qv.iloc[0:0]
+            else:
+                view = view[(view["행사시작"] <= cnd["to"].isoformat())
+                            & (view["행사종료"] >= cnd["from"].isoformat())]
+            if cnd["pn"].strip():
+                view = view[view["품번"].astype(str).str.contains(cnd["pn"].strip(), case=False,
+                                                                 na=False, regex=False)]
+            if cnd["st"]:
+                view = view[view["매장명"].astype(str).str.strip().isin(cnd["st"])]
+            if cnd["stat"] != "전체":
+                view = view[view["상태"] == cnd["stat"]]
+            for col, key in (("_브랜드", "br"), ("_연차", "age"), ("_시즌", "ss"), ("_담당", "mg")):
+                if cnd[key]:
+                    view = view[view[col].astype(str).str.strip().isin(cnd[key])]
+            view = view.sort_values(["행사시작", "품번"], ascending=[False, True])
+            disp_q = pd.DataFrame([{
+                "상태": v["상태"], "행사시작": v["행사시작"], "행사종료": v["행사종료"],
+                "매장코드": v["매장코드"], "매장명": v["매장명"],
+                "행사명": v["행사명"], "품번": v["품번"],
+                "최초가": _pm_fmt_won(v["_최초가"]), "행사가": _pm_fmt_won(v["_행사가"]),
+                "쿠폰율": _pm_fmt_rate(v["_쿠폰율"]), "쿠폰적용가": _pm_fmt_won(v["_쿠폰적용가"]),
+                "실질판매가": _pm_fmt_won(v["_실질판매가"]),
+                "등록자": v["등록자명"] or v["등록자"], "등록시각": v["등록시각"],
+            } for _, v in view.iterrows()],
+                columns=["상태", "행사시작", "행사종료", "매장코드", "매장명", "행사명", "품번",
+                         "최초가", "행사가", "쿠폰율", "쿠폰적용가", "실질판매가", "등록자", "등록시각"])
+            b6.download_button("⬇ 엑셀", styled_excel_bytes(disp_q.set_index("상태"), "기간 행사 상품",
+                                                  first_row_total=False),
+                               file_name=f"기간행사상품_{cnd['from']}_{cnd['to']}.xlsx",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               use_container_width=True, key="pm_q_xl", disabled=disp_q.empty)
+            _flt = [f"{nm}: {'·'.join(map(str, cnd[k]))}" for nm, k in
+                    (("매장", "st"), ("브랜드", "br"), ("연차", "age"), ("시즌", "ss"), ("담당", "mg"))
+                    if cnd[k]]
+            if cnd["pn"].strip():
+                _flt.insert(0, f"품번: {cnd['pn'].strip()}")
+            if cnd["stat"] != "전체":
+                _flt.append(f"상태: {cnd['stat']}")
+            st.caption(f"조회 결과: **{len(disp_q):,}건** · 기간 {cnd['from']} ~ {cnd['to']}"
+                       + (f" · {' / '.join(_flt)}" if _flt else "")
+                       + (" · ⚠️ 조건을 바꿨다면 🔍 조회를 눌러야 반영돼요" if _cond != cnd else ""))
+            st.dataframe(disp_q, use_container_width=True, hide_index=True)
+
+            # 삭제 — 본인 등록분만(관리자는 전체). 잘못 등록/취소된 행사 정리용.
+            dele = ledger if is_admin else ledger[ledger["등록자"].astype(str) == me]
+            with st.expander(f"🗑️ 행사 삭제 ({'관리자 — 전체' if is_admin else '내가 등록한 행사만'} "
+                             f"{len(dele):,}건)"):
+                if dele.empty:
+                    st.caption("삭제할 수 있는 행사가 없어요.")
+                else:
+                    opts = {f'{(v["행사명"] or "행사명없음")} · {v["품번"]} · {v["매장명"]} · {v["행사시작"]}~{v["행사종료"]} · '
+                            f'{_pm_fmt_won(v["_실질판매가"])}원 · {v["등록자명"] or v["등록자"]}': v["_pkey"]
+                            for _, v in dele.sort_values("행사시작", ascending=False).iterrows()}
+                    sel = st.multiselect("삭제할 행사 선택", list(opts.keys()), key="pm_del_sel")
+                    if sel and st.button(f"선택한 {len(sel)}건 삭제", type="secondary", key="pm_del_btn"):
+                        n = promo_delete([opts[s] for s in sel])
+                        st.session_state["pm_flash"] = True
+                        st.session_state["pm_flash_msg"] = f"행사 삭제 완료 ✅ {n:,}건"
+                        st.rerun()
+        st.divider()
         st.markdown("##### 📍 금일 품번별 최저가 현황")
         st.caption(f"기준일 **{today_iso}** — 오늘 진행 중인 행사만 모아 품번별 최저 실질판매가와 "
                    "그 채널을 보여줘요. 시점별 최저가를 바로 파악하는 용도예요.")
@@ -11786,53 +11894,6 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
                     "진행 행사 수": int(cnt.get(b["품번"], 1)),
                 } for _, b in best.iterrows()]), use_container_width=True, hide_index=True)
 
-        st.divider()
-        st.markdown("##### 🗂️ 행사 원장 조회")
-        if ledger.empty:
-            st.caption("등록된 행사가 없어요.")
-        else:
-            f1, f2, f3 = st.columns([1.2, 1.4, 1])
-            q_pn = f1.text_input("품번 검색(부분 일치)", key="pm_q_pn")
-            stores = sorted(ledger["매장명"].astype(str).str.strip().unique().tolist())
-            q_st = f2.multiselect("매장(채널)", stores, key="pm_q_store")
-            q_stat = f3.selectbox("상태", ["전체", "진행중", "예정", "종료"], key="pm_q_status")
-            view = ledger.copy()
-            view["상태"] = [_pm_status(s, e, today_iso)
-                          for s, e in zip(view["행사시작"], view["행사종료"])]
-            if q_pn.strip():
-                view = view[view["품번"].astype(str).str.contains(q_pn.strip(), case=False, na=False)]
-            if q_st:
-                view = view[view["매장명"].astype(str).str.strip().isin(q_st)]
-            if q_stat != "전체":
-                view = view[view["상태"] == q_stat]
-            view = view.sort_values(["행사시작", "품번"], ascending=[False, True])
-            st.caption(f"조회 결과: **{len(view):,}건**")
-            st.dataframe(pd.DataFrame([{
-                "상태": v["상태"], "행사시작": v["행사시작"], "행사종료": v["행사종료"],
-                "매장코드": v["매장코드"], "매장명": v["매장명"],
-                "행사명": v["행사명"], "품번": v["품번"],
-                "최초가": _pm_fmt_won(v["_최초가"]), "행사가": _pm_fmt_won(v["_행사가"]),
-                "쿠폰율": _pm_fmt_rate(v["_쿠폰율"]), "쿠폰적용가": _pm_fmt_won(v["_쿠폰적용가"]),
-                "실질판매가": _pm_fmt_won(v["_실질판매가"]),
-                "등록자": v["등록자명"] or v["등록자"], "등록시각": v["등록시각"],
-            } for _, v in view.iterrows()]), use_container_width=True, hide_index=True)
-
-            # 삭제 — 본인 등록분만(관리자는 전체). 잘못 등록/취소된 행사 정리용.
-            dele = ledger if is_admin else ledger[ledger["등록자"].astype(str) == me]
-            with st.expander(f"🗑️ 행사 삭제 ({'관리자 — 전체' if is_admin else '내가 등록한 행사만'} "
-                             f"{len(dele):,}건)"):
-                if dele.empty:
-                    st.caption("삭제할 수 있는 행사가 없어요.")
-                else:
-                    opts = {f'{(v["행사명"] or "행사명없음")} · {v["품번"]} · {v["매장명"]} · {v["행사시작"]}~{v["행사종료"]} · '
-                            f'{_pm_fmt_won(v["_실질판매가"])}원 · {v["등록자명"] or v["등록자"]}': v["_pkey"]
-                            for _, v in dele.sort_values("행사시작", ascending=False).iterrows()}
-                    sel = st.multiselect("삭제할 행사 선택", list(opts.keys()), key="pm_del_sel")
-                    if sel and st.button(f"선택한 {len(sel)}건 삭제", type="secondary", key="pm_del_btn"):
-                        n = promo_delete([opts[s] for s in sel])
-                        st.session_state["pm_flash"] = True
-                        st.session_state["pm_flash_msg"] = f"행사 삭제 완료 ✅ {n:,}건"
-                        st.rerun()
 
     # ── 메뉴2. 행사 진행 캘린더 (간트차트) — 기간 설정 + 필터/품번 직접 조회 ─────────
     with tab2:
