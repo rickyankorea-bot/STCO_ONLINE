@@ -3890,8 +3890,8 @@ def render_category_mix(df):
     과거 "매장별 아이템 비중 분석" 프로젝트(엑셀 3시트 산출물)의 시트1(원본+집계 데이터)만 이식한
     것 — 시트2(베스트/워스트)·시트3(매장별 제안)은 이번 범위 밖(중태님 확정, 2026-08-08).
     """
-    st.subheader("🧵 복종별 판매비중 분석")
     if df is None or df.empty or "_판매일" not in df.columns or df["_판매일"].notna().sum() == 0:
+        st.subheader("🧵 복종별 판매비중 분석")
         st.info("데이터를 먼저 적재하세요.")
         return
     need_cols = {"아이템", "매장코드", "매장명", "_매출액", "_판매일"}
@@ -3916,6 +3916,10 @@ def render_category_mix(df):
     _mans = sorted({str(m).strip() for m in d["_담당자"].dropna().astype(str)
                     if str(m).strip() and str(m).strip().lower() not in ("nan", "none")})
 
+    # 항목75(261218): 복종별 추세 분석을 페이지 맨 위로 — 자기 필터·자기 🔍 조회로 아래 판매비중 조회와 완전히 독립
+    _render_catmix_item_trend(d, _mans)
+    st.markdown("---")
+    st.subheader("🧵 복종별 판매비중 분석")
     st.caption("매장별로 어떤 복종(아이템군)의 판매 비중이 높고 낮은지 보여줘요. "
                "🟧 온라인통합몰(SD065)은 다른 매장이 참조하는 비교 기준선이라 항상 주황색으로 표시돼요. "
                "🟦 G.TOTAL 바로 아래엔 매장담당별 합계(하늘색)가 담당자마다 한 행씩 나와요"
@@ -4024,26 +4028,6 @@ def render_category_mix(df):
         st.info("선택한 조건에 매출 데이터가 없어요.")
         return
 
-    # ── 항목71(261218) 복종별 추세 분석 — 항목74(261218): 결과 맨 위(조회 폼 바로 아래)로 이동 + 섹션 자체 중/소카테고리 선택.
-    #    자기 🔍 조회 때만 계산 ──
-    # 항목72(261218): 섹션 자체 조회기간 — 위 조건(날짜 제외)은 그대로, 날짜만 섹션 기간으로 다시 거름(조회 때만 실행)
-    def _trend_base(ts, te, lvl):
-        b = d[(d["_판매일"] >= ts) & (d["_판매일"] <= te)]
-        if selb and "브랜드명" in b.columns:
-            b = b[b["브랜드명"].isin(selb)]
-        if seli and "아이템그룹" in b.columns:
-            b = b[b["아이템그룹"].astype(str).isin(seli)]
-        if sela and "연차" in b.columns:
-            b = b[b["연차"].isin(sela)]
-        if sels and "시즌명" in b.columns:
-            b = b[b["시즌명"].isin(sels)]
-        if selm and "_담당자" in b.columns:
-            b = b[b["_담당자"].astype(str).str.strip().isin(selm)]
-        _cm = get_itemgroup_map() if lvl == "중카테고리" else get_itemgroup_map_small()
-        return b.assign(_복종=b["아이템"].astype(str).str.strip().str.upper().map(_cm).fillna("기타"))
-
-    _render_catmix_item_trend(_trend_base, level, s, e, run, dmin, dmax, _year_end)
-    st.markdown("---")   # 추세 섹션과 아래 매장별 판매비중 표 구분
 
     cat_map = get_itemgroup_map() if level == "중카테고리" else get_itemgroup_map_small()
     base = base.assign(_복종=base["아이템"].astype(str).str.strip().str.upper().map(cat_map).fillna("기타"))
@@ -4369,30 +4353,40 @@ def _cmtr_fmt(num, metric, view):
     return num.apply(lambda col: col.map(f))
 
 
-def _render_catmix_item_trend(make_base, level, s, e, top_run, dmin, dmax, year_end):
-    """make_base(시작, 끝, 카테고리기준) → 위 조건(날짜 제외)을 적용한 거래행. s·e = 위 조회기간(섹션 기간 기본값).
-    level = 위 카테고리 기준(섹션 카테고리 기준의 기본값)."""
-    st.markdown("### 복종별 추세 분석")
-    st.caption("위에서 조회한 조건(브랜드·아이템·시즌·연차·담당·통합보기) 그대로, 복종별 판매가 월·주마다 "
-               "어떻게 변하는지 보여줘요. 기간과 카테고리 기준(중/소)은 이 섹션에서 따로 정할 수 있어요(기본 = 위 조건). "
-               "이 섹션은 아래 🔍 조회를 눌렀을 때만 계산해요.")
-    if top_run:                                    # 위쪽 조회를 다시 누르면 이전 결과는 비우고 기간도 위 기간으로
-        st.session_state.pop("cm_tr_res", None)
-        st.session_state.pop("cm_tr_rng_s", None)
-        st.session_state.pop("cm_tr_rng_e", None)
-        st.session_state.pop("cm_tr_level", None)
+def _render_catmix_item_trend(d, mans):
+    """항목75(261218): 페이지 맨 위 독립 섹션. d = 전체 거래행(행 단위 _담당자 포함), mans = 담당자 목록.
+    기간·카테고리 기준·브랜드·아이템·시즌·연차·담당을 이 섹션에서 직접 고르고, 이 섹션 🔍 조회 때만 계산."""
+    st.subheader("📈 복종별 추세 분석")
+    st.caption("복종(아이템군)별 판매가 월·주마다 어떻게 변하는지 보여줘요. 아래 '복종별 판매비중 분석'과는 따로 "
+               "조건을 고르고, 이 섹션의 🔍 조회를 눌렀을 때만 계산해요. · 기본기간 = 올해 1월 1일 ~ 최신 업로드일")
+    dmin, dmax = d["_판매일"].min().date(), d["_판매일"].max().date()
+    year_end = year_end_of(dmax)
+    d0 = max(pd.Timestamp(dmax).replace(month=1, day=1).date(), dmin)
+
+    def _u(col, key=None):
+        if col not in d.columns:
+            return []
+        v = {str(x) for x in d[col].dropna().unique()} - {"", "nan", "None"}
+        return sorted(v, key=key) if key else sorted(v)
+
+    _grp = _u("아이템그룹")
+    _grp = [g for g in ITEMGROUP_ORDER if g in set(_grp)] + [g for g in _grp if g not in ITEMGROUP_ORDER]
     with st.form("cm_tr_form"):
-        rng = date_range_input("조회기간", (s.date(), e.date()), min_value=dmin, max_value=year_end,
-                               key="cm_tr_rng", hint="기본: 위 조회기간")
-        t0, t1, t2, t3, t4 = st.columns([1.1, 1, 1, 1, 1])
-        lvl = t0.radio("카테고리 기준", CATMIX_CAT_LEVELS, horizontal=True, key="cm_tr_level",
-                       index=CATMIX_CAT_LEVELS.index(level) if level in CATMIX_CAT_LEVELS else 0)
+        rng = date_range_input("조회기간", (d0, dmax), min_value=dmin, max_value=year_end,
+                               key="cm_tr_rng", hint="기본: 올해 1월 1일 ~ 최신 업로드일")
+        t0, t1, t2, t3, _tsp = st.columns([1.1, 1, 1, 1, 1])
+        lvl = t0.radio("카테고리 기준", CATMIX_CAT_LEVELS, horizontal=True, key="cm_tr_level")
         unit = t1.radio("기간 단위", CMTR_UNITS, horizontal=True, key="cm_tr_unit")
         met = t2.radio("기준", CMTR_METRICS, horizontal=True, key="cm_tr_metric")
         view = t3.radio("표시", CMTR_VIEWS, horizontal=True, key="cm_tr_view",
                         help="비중(%) = 그 달(주) 전체 판매 중 아이템이 차지하는 비율")
-        t4.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-        go_tr = t4.form_submit_button("🔍 조회", type="primary")
+        f1, f2, f3, f4, f5 = st.columns(5)
+        selb = f1.multiselect("브랜드별", _u("브랜드명"), default=[], placeholder="전체", key="cm_tr_brand")
+        seli = f2.multiselect("아이템(그룹)", _grp, default=[], placeholder="전체", key="cm_tr_item")
+        sels = f3.multiselect("시즌별", _u("시즌명"), default=[], placeholder="전체", key="cm_tr_season")
+        sela = f4.multiselect("연차별", _u("연차", _age_sort_key), default=[], placeholder="전체", key="cm_tr_age")
+        selm = f5.multiselect("담당별", mans, default=[], placeholder="전체", key="cm_tr_mgr")
+        go_tr = st.form_submit_button("🔍 조회", type="primary")
     if go_tr:
         if not (isinstance(rng, (list, tuple)) and len(rng) == 2):
             st.info("기간(시작일·종료일)을 선택한 뒤 🔍 조회를 눌러 주세요.")
@@ -4400,15 +4394,31 @@ def _render_catmix_item_trend(make_base, level, s, e, top_run, dmin, dmax, year_
         ts, te = pd.to_datetime(rng[0]), pd.to_datetime(rng[1])
         e_cur = min(te, pd.to_datetime(dmax))        # 올해 실적이 실제로 잡히는 끝 날짜
         try:
-            num = cmtr_compute(make_base(ts, te, lvl), unit, met, view, ts, e_cur)
+            b = d[(d["_판매일"] >= ts) & (d["_판매일"] <= te)]
+            if selb and "브랜드명" in b.columns:
+                b = b[b["브랜드명"].astype(str).isin(selb)]
+            if seli and "아이템그룹" in b.columns:
+                b = b[b["아이템그룹"].astype(str).isin(seli)]
+            if sels and "시즌명" in b.columns:
+                b = b[b["시즌명"].astype(str).isin(sels)]
+            if sela and "연차" in b.columns:
+                b = b[b["연차"].astype(str).isin(sela)]
+            if selm and "_담당자" in b.columns:
+                b = b[b["_담당자"].astype(str).str.strip().isin(selm)]
+            _cm = get_itemgroup_map() if lvl == "중카테고리" else get_itemgroup_map_small()
+            b = b.assign(_복종=b["아이템"].astype(str).str.strip().str.upper().map(_cm).fillna("기타"))
+            num = cmtr_compute(b, unit, met, view, ts, e_cur)
         except Exception as ex:                                       # noqa: BLE001
             st.error(f"복종별 추세 분석을 만드는 중 오류가 났어요 — `{type(ex).__name__}: {ex}`")
             return
+        flt = [f"{nm}: {'·'.join(map(str, v))}" for nm, v in
+               (("브랜드", selb), ("아이템", seli), ("시즌", sels), ("연차", sela), ("담당", selm)) if v]
         st.session_state["cm_tr_res"] = {"num": num, "unit": unit, "met": met, "view": view,
-                                         "level": lvl, "s": ts, "e": e_cur}
+                                         "level": lvl + (" · " + " / ".join(flt) if flt else ""),
+                                         "s": ts, "e": e_cur}
     res = st.session_state.get("cm_tr_res")
     if not res:
-        st.info("👆 기간 단위·기준·표시를 고른 뒤 이 섹션의 **🔍 조회**를 눌러 주세요.")
+        st.info("👆 조건을 고른 뒤 이 섹션의 **🔍 조회**를 눌러 주세요 — 조회 전에는 계산하지 않아요.")
         return
     num, unit, met, view = res["num"], res["unit"], res["met"], res["view"]
     if num.empty or len(num) < 2:
