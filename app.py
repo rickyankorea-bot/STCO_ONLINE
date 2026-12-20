@@ -45,6 +45,10 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+try:   # 261220: 로그인 유지 토큰을 브라우저 localStorage에서 읽어오는 용도(쿠키는 Cloud에서 서버로 안 넘어옴)
+    from streamlit_js_eval import streamlit_js_eval as _js_eval
+except Exception:   # 라이브러리가 없으면 쿠키 방식만 사용(기존과 동일)
+    _js_eval = None
 import plotly.express as px
 import plotly.graph_objects as go
 from sqlalchemy import create_engine, text
@@ -1004,6 +1008,9 @@ a{color:#0071e3;text-decoration:none;}
    → 이 행만 아래쪽 정렬로 바꿔서 제목 글자가 버튼과 같은 라인의 '아래쪽'에 붙게 함
    (.perf-title 마커가 있는 행에만 적용 — 다른 필터/컬럼 레이아웃에는 영향 없음). */
 div[data-testid="stHorizontalBlock"]:has(.perf-title){align-items:flex-end;}
+/* 261220: 로그인 유지 토큰 읽기용 숨은 컴포넌트(streamlit_js_eval) — 화면에 흰 줄로 보이지 않게 높이 0 */
+iframe[title="streamlit_js_eval.streamlit_js_eval"]{height:0!important;min-height:0!important;border:0!important;}
+div[data-testid="stElementContainer"]:has(iframe[title="streamlit_js_eval.streamlit_js_eval"]){height:0!important;min-height:0!important;margin:0!important;padding:0!important;overflow:hidden;}
 </style>
 """
 
@@ -10915,6 +10922,13 @@ def delete_user(username):
 # 바로 재로그인이 필요했음 → 로그인 시 토큰을 발급해 브라우저 쿠키 + DB(app_sessions,
 # 해시만 저장)에 두고, '마지막 사용 후 6시간'까지는 자동으로 로그인을 이어준다.
 # (2026-08-07: 2시간→6시간 상향 + 쿠키 기록 방식 보강 — "몇 분만 방치해도 재로그인" 개선)
+# (2026-12-20: 근본 원인 확인 — Streamlit Community Cloud는 JS로 심은 쿠키를 서버(st.context.cookies)로
+#  넘겨주지 않음 → 쿠키 자동 로그인이 Cloud에서는 처음부터 동작 안 했음(로컬에서만 정상).
+#  그래서 유지시간 숫자를 늘려도 효과가 없었음. 대책 2가지:
+#  ① .streamlit/config.toml 의 server.disconnectedSessionTTL 상향(기본 120초 → 탭 방치 2분이면 세션 소멸)
+#  ② 로그인 토큰을 브라우저 localStorage에 저장 → 재접속 시 streamlit_js_eval로 읽어 DB 세션 검증 후 자동 로그인
+#  쿠키 기록/읽기는 로컬 실행용 보조수단으로 그대로 둠.)
+LS_KEY = "erp_auth"
 SESSIONS_TABLE = "app_sessions"
 AUTH_COOKIE = "erp_auth"
 IDLE_LIMIT_HOURS = 24 * 30          # 이 시간 동안 사용이 없으면 자동 만료 → 재로그인
@@ -11016,6 +11030,38 @@ def _write_cookie(value, max_age):
         f'try {{ document.cookie = "{cookie_str}"; }} catch(e) {{}}'
         f'try {{ window.parent.document.cookie = "{cookie_str}"; }} catch(e) {{}}'
         "</script>", height=0)
+
+
+def _write_local_token(value):
+    """261220: 로그인 유지 토큰을 브라우저 localStorage에 저장(value='' 이면 삭제).
+    앱 프레임(window.parent)과 컴포넌트 프레임 양쪽에 시도 — 같은 출처라 어느 쪽이든 같은 저장소."""
+    v = str(value or "")
+    if v:
+        js = (f'try {{ window.parent.localStorage.setItem("{LS_KEY}", "{v}"); }} catch(e) {{}}'
+              f'try {{ localStorage.setItem("{LS_KEY}", "{v}"); }} catch(e) {{}}')
+    else:
+        js = (f'try {{ window.parent.localStorage.removeItem("{LS_KEY}"); }} catch(e) {{}}'
+              f'try {{ localStorage.removeItem("{LS_KEY}"); }} catch(e) {{}}')
+    components.html(f"<script>{js}</script>", height=0)
+
+
+def _local_token():
+    """261220: 브라우저 localStorage의 로그인 유지 토큰 읽기.
+    반환: None = 아직 브라우저 응답 전(첫 실행) / '' = 저장된 토큰 없음 / 문자열 = 토큰.
+    브라우저가 값을 보내오면 Streamlit이 자동으로 한 번 더 실행되며 그때 값이 들어옴."""
+    if _js_eval is None:
+        return ""
+    expr = ("(function(){"
+            f"try {{ var t = window.parent.localStorage.getItem('{LS_KEY}'); if (t) return t; }} catch(e) {{}}"
+            f"try {{ return localStorage.getItem('{LS_KEY}') || ''; }} catch(e) {{ return ''; }}"
+            "})()")
+    try:
+        v = _js_eval(js_expressions=expr, key="_erp_ls_token_read")
+    except Exception:
+        return ""
+    if v is None:
+        return None
+    return str(v).strip().strip('"')
 
 
 def _cookie_token():
@@ -13219,10 +13265,20 @@ def main():
     # ── 로그인 게이트 ──────────────────────────────────────────────
     ensure_users_table()
     if not st.session_state.get("auth_user"):
-        # 1) 쿠키(로그인 유지 토큰)로 자동 로그인 — 마지막 사용 IDLE_LIMIT_HOURS 이내면 유지
-        tok = _cookie_token()
-        uname = _session_user(tok) if tok else None
-        rec = get_user(uname) if uname else None
+        # 1) 로그인 유지 토큰으로 자동 로그인 — 마지막 사용 IDLE_LIMIT_HOURS 이내면 유지
+        #    261220: ① localStorage(Cloud에서도 동작) → ② 쿠키(로컬 실행용 보조) 순서로 확인
+        rec, tok = None, None
+        ls_tok = _local_token()
+        for tok_c in (ls_tok, _cookie_token()):
+            if not tok_c:
+                continue
+            uname = _session_user(tok_c)
+            r = get_user(uname) if uname else None
+            if r:
+                rec, tok = r, tok_c
+                break
+        if ls_tok and tok != ls_tok:
+            _write_local_token("")   # 만료·로그아웃된 토큰은 브라우저에서도 정리
         if rec and str(rec["active"]).upper() != "N":
             st.session_state["auth_user"] = rec["username"]
             st.session_state["auth_name"] = rec["display_name"] or rec["username"]
@@ -13251,6 +13307,8 @@ def main():
         # '마지막 사용 IDLE_LIMIT_HOURS'로 판정하므로 쿠키 자체 수명은 넉넉히 둠)
         if st.session_state.get("auth_token"):
             _write_cookie(st.session_state["auth_token"], 30 * 24 * 3600)
+            # 261220: Cloud에서 실제로 동작하는 저장소 — 매 실행 기록(쿠키와 동일, 기록 누락 방지)
+            _write_local_token(st.session_state["auth_token"])
         st.caption(f"👋 **{st.session_state.get('auth_name','')}**님 "
                    f"· {'관리자' if is_admin else '뷰어'}")
         if st.button("🚪 로그아웃", use_container_width=True):
@@ -13258,6 +13316,7 @@ def main():
             for _k in ("auth_user", "auth_name", "auth_role", "auth_token"):
                 st.session_state.pop(_k, None)
             _write_cookie("", 0)   # 쿠키 삭제 시도
+            _write_local_token("")   # 261220: localStorage 토큰 삭제(DB 세션도 이미 삭제돼 재사용 불가)
             st.rerun()
         st.metric("현재 DB 누적", f"{db_row_count():,} 건")
         if st.button("🔄 새로고침(캐시 비우기)", use_container_width=True):
