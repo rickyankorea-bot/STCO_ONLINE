@@ -13257,7 +13257,11 @@ CVX_CH_SHORT = ["온라인통합몰", "네이버 토탈", "외부몰 토탈"]
 CVX_CH_CODES = [{"SD065"}, {"SD165", "SD174"}]          # 나머지 매장은 전부 외부몰 토탈
 CVX_METRICS = ["판매수량", "실판매금액", "판가율", "매출이익", "유통수수료", "순이익", "순이익률"]
 CVX_FEE_DEFAULT = (17.0, 25.0, 30.0)
-CVX_VIEW_TOTAL = "TOTAL만 보기"
+CVX_VIEW_TOTAL = "TOTAL&중카테고리 요약"   # 항목76(261221): 'TOTAL만 보기' → TOTAL + 아이템 마스터 중카테고리 요약
+# 항목76(261221): 연차별 평가감 — 원가를 연차별로 누적 차감해서 인식(신상·내년신상 100%, 5년차↑ = 4년차 누적 유지)
+CVX_VAL_DEFAULT = (40.0, 30.0, 30.0, 0.0)   # 1~4년차 평가감(%) 기본값
+CVX_CAT_ORDER = ["수트류", "아우터", "셔츠류", "팬츠류", "니트/티셔츠류", "신발", "넥타이류", "양말류", "ACC", "이너웨어"]
+CVX_UNMAPPED = "미분류"
 CVX_VIEW_DETAIL = "품번별 자세히 보기"
 _CVX_NM = len(CVX_METRICS)
 
@@ -13287,20 +13291,74 @@ def cvx_unit_cost(df):
     return (g["c"] / g["q"]).astype("float64")
 
 
-def cvx_compute(sub, fees, unit_cost=None):
-    """조건에 맞는 거래행(sub) → (raw, info).
+def cvx_mid_map():
+    """항목76: 아이템코드 → 아이템 마스터 중카테고리(마스터 표기 그대로 · 팀 커스텀 분리 없음)."""
+    return {c: (rec["mid"] or CVX_UNMAPPED) for c, rec in load_item_master().items()}
+
+
+def cvx_item_codes(sub):
+    """거래행 → 아이템코드(대문자). '아이템' 컬럼 우선, 없으면 품번 2~3번째 글자."""
+    if "아이템" in sub.columns:
+        return sub["아이템"].astype(str).str.strip().str.upper()
+    return sub["품번"].astype(str).str.strip().str.upper().str[1:3]
+
+
+def cvx_val_remain(rates):
+    """1~4년차 평가감(0~1 소수) → 연차 0~4별 원가 인식 비율 리스트(누적 차감, 0 미만 없음)."""
+    rem, cum = [1.0], 0.0
+    for r in rates:
+        cum += float(r)
+        rem.append(max(0.0, 1.0 - cum))
+    return rem
+
+
+def cvx_cost_ratio(age_labels, rates):
+    """연차 라벨('신상'/'내년신상'/'N년차') → 거래줄별 원가 인식 비율 numpy 배열.
+    신상·내년신상·연차 모름 = 1.0 · N년차 = 1 − (1~N년차 평가감 누적) · 5년차 이상은 4년차 누적 그대로."""
+    rem = np.array(cvx_val_remain(rates), dtype="float64")
+    lab = pd.Series(age_labels).astype(str).reset_index(drop=True)
+    n = pd.to_numeric(lab.str.extract(r"^(\d+)년차$")[0], errors="coerce").to_numpy()
+    out = np.ones(len(lab), dtype="float64")
+    ok = ~np.isnan(n)
+    out[ok] = rem[np.clip(n[ok].astype(int), 0, 4)]
+    return out
+
+
+def _cvx_rollup(raw, key, a):
+    """누적값 a(채널별 배열) → raw의 key 행 채우기. 이익 3칸은 원가 있는 칸끼리만 합산
+    → 매출이익 − 유통수수료 = 순이익 항상 성립(TOTAL·중카테고리 공통)."""
+    if a is None:
+        return
+    for c, name in enumerate(CVX_CH_NAMES):
+        if a["qty"][c] == 0 and a["rev"][c] == 0:
+            continue
+        raw.at[key, (name, "판매수량")] = a["qty"][c]
+        raw.at[key, (name, "실판매금액")] = a["rev"][c]
+        raw.at[key, (name, "판가율")] = (a["rev"][c] / a["org"][c]) if a["org"][c] else np.nan
+        raw.at[key, (name, "유통수수료")] = a["fee"][c]
+        if a["rev_ok"][c] or a["gp"][c]:
+            ni = a["gp"][c] - a["fee"][c]
+            raw.at[key, (name, "매출이익")] = a["gp"][c]
+            raw.at[key, (name, "순이익")] = ni
+            raw.at[key, (name, "순이익률")] = (ni / a["rev_ok"][c]) if a["rev_ok"][c] else np.nan
+
+
+def cvx_compute(sub, fees, unit_cost=None, ratio=None, cats=None):
+    """조건에 맞는 거래행(sub) → (raw, info, raw_cat).
 
     raw: index = ['TOTAL', 품번...](3채널 합계 실판매금액 내림차순), columns = MultiIndex(채널명, 지표).
          값은 숫자(판가율·순이익률은 0~1 소수). 판매가 없는 칸은 NaN, 원가를 못 구한 칸의 이익 지표도 NaN.
+    raw_cat(항목76): cats(거래줄별 중카테고리)를 주면 index = ['TOTAL', 중카테고리...] 요약표, 안 주면 None.
     info: {'filled_rows': 단가로 채운 거래줄 수, 'miss_cells': [(품번, 채널번호)], 'miss_rev': 원가 없어 이익에서 뺀 매출,
            'cost_col': 원가 컬럼 존재 여부}
     fees: 채널별 수수료율(0~1 소수) 3개.
+    ratio(항목76): 거래줄별 원가 인식 비율(평가감 적용 시) — 원가 × 비율로 계산. None이면 원가 100%.
     """
     info = {"filled_rows": 0, "miss_cells": [], "miss_rev": 0.0,
             "cost_col": "원가(VAT+)" in getattr(sub, "columns", [])}
     cols = pd.MultiIndex.from_product([CVX_CH_NAMES, CVX_METRICS])
     if sub is None or sub.empty:
-        return pd.DataFrame(columns=cols), info
+        return pd.DataFrame(columns=cols), info, (None if cats is None else pd.DataFrame(columns=cols))
     pn = sub["품번"].astype(str).str.strip().str.upper().to_numpy()
     ch = _cvx_channel_idx(sub["매장코드"]) if "매장코드" in sub.columns else np.full(len(sub), 2, "int8")
     qty = pd.to_numeric(sub["_수량"], errors="coerce").fillna(0).to_numpy(dtype="float64", copy=True)
@@ -13317,26 +13375,40 @@ def cvx_compute(sub, fees, unit_cost=None):
         idx = np.flatnonzero(miss)[fill]
         cost[idx] = uc[fill] * qty[idx]
         info["filled_rows"] = int(fill.sum())
+    if ratio is not None:                                 # 항목76: 평가감 적용 원가(NaN은 그대로 NaN)
+        cost = cost * np.asarray(ratio, dtype="float64")
     nocost = np.isnan(cost)
     t = pd.DataFrame({"pn": pn, "ch": ch, "qty": qty, "rev": rev, "org": org,
                       "cost": np.where(nocost, 0.0, cost), "nc": nocost.astype("int32")})
     g = t.groupby(["pn", "ch"], sort=False)[["qty", "rev", "org", "cost", "nc"]].sum()
+    pcat = None
+    if cats is not None:
+        t["cat"] = np.asarray(cats, dtype=object)
+        pcat = t.groupby("pn", sort=False)["cat"].first()
 
     pns = (g["rev"].groupby(level=0).sum().sort_values(ascending=False, kind="stable")).index.tolist()
     raw = pd.DataFrame(np.nan, index=["TOTAL"] + pns, columns=cols)
-    tot = {k: np.zeros(3) for k in ("qty", "rev", "org", "gp", "fee", "rev_ok")}
+    acc = {}
+
+    def _acc(k):
+        if k not in acc:
+            acc[k] = {kk: np.zeros(3) for kk in ("qty", "rev", "org", "gp", "fee", "rev_ok")}
+        return acc[k]
+
     for (p, c), r in g.iterrows():
         c = int(c)
         name = CVX_CH_NAMES[c]
         if r["qty"] == 0 and r["rev"] == 0:
             continue
+        targets = [_acc("TOTAL")] + ([_acc(pcat[p])] if pcat is not None else [])
         fee = r["rev"] * fees[c]
         raw.at[p, (name, "판매수량")] = r["qty"]
         raw.at[p, (name, "실판매금액")] = r["rev"]
         raw.at[p, (name, "판가율")] = (r["rev"] / r["org"]) if r["org"] else np.nan
-        tot["qty"][c] += r["qty"]
-        tot["rev"][c] += r["rev"]
-        tot["org"][c] += r["org"]
+        for a in targets:
+            a["qty"][c] += r["qty"]
+            a["rev"][c] += r["rev"]
+            a["org"][c] += r["org"]
         if r["nc"] > 0:                                   # 원가를 못 구한 줄이 섞인 칸 → 이익 지표 비움
             info["miss_cells"].append((p, c))
             info["miss_rev"] += r["rev"]
@@ -13347,25 +13419,25 @@ def cvx_compute(sub, fees, unit_cost=None):
         raw.at[p, (name, "유통수수료")] = fee
         raw.at[p, (name, "순이익")] = gp - fee
         raw.at[p, (name, "순이익률")] = ((gp - fee) / r["rev"]) if r["rev"] else np.nan
-        tot["gp"][c] += gp
-        tot["fee"][c] += fee
-        tot["rev_ok"][c] += r["rev"]
-    for c, name in enumerate(CVX_CH_NAMES):
-        if tot["qty"][c] == 0 and tot["rev"][c] == 0:
-            continue
-        raw.at["TOTAL", (name, "판매수량")] = tot["qty"][c]
-        raw.at["TOTAL", (name, "실판매금액")] = tot["rev"][c]
-        raw.at["TOTAL", (name, "판가율")] = (tot["rev"][c] / tot["org"][c]) if tot["org"][c] else np.nan
-        # TOTAL 이익 3칸(매출이익·유통수수료·순이익)은 원가 있는 칸끼리만 합산 → 매출이익 − 유통수수료 = 순이익 항상 성립
-        raw.at["TOTAL", (name, "유통수수료")] = tot["fee"][c]
-        if tot["rev_ok"][c] or tot["gp"][c]:
-            ni = tot["gp"][c] - tot["fee"][c]
-            raw.at["TOTAL", (name, "매출이익")] = tot["gp"][c]
-            raw.at["TOTAL", (name, "순이익")] = ni
-            raw.at["TOTAL", (name, "순이익률")] = (ni / tot["rev_ok"][c]) if tot["rev_ok"][c] else np.nan
+        for a in targets:
+            a["gp"][c] += gp
+            a["fee"][c] += fee
+            a["rev_ok"][c] += r["rev"]
+    _cvx_rollup(raw, "TOTAL", acc.get("TOTAL"))
     raw.index.name = "품번"
-    return raw, info
-
+    raw_cat = None
+    if pcat is not None:
+        keys = [k for k in acc if k != "TOTAL"]
+        rv = {k: float(acc[k]["rev"].sum()) for k in keys}
+        ordered = ([k for k in CVX_CAT_ORDER if k in rv]
+                   + sorted([k for k in keys if k not in CVX_CAT_ORDER and k != CVX_UNMAPPED], key=lambda k: -rv[k])
+                   + ([CVX_UNMAPPED] if CVX_UNMAPPED in rv else []))
+        raw_cat = pd.DataFrame(np.nan, index=["TOTAL"] + ordered, columns=cols)
+        _cvx_rollup(raw_cat, "TOTAL", acc.get("TOTAL"))
+        for k in ordered:
+            _cvx_rollup(raw_cat, k, acc[k])
+        raw_cat.index.name = "중카테고리"
+    return raw, info, raw_cat
 
 def _cvx_fmt(metric, v):
     if v is None or (isinstance(v, float) and np.isnan(v)):
@@ -13478,7 +13550,9 @@ def render_own_vs_ext(df):
         q = f5.text_input("품번 검색(부분 일치)", key="cvx_q",
                           placeholder="예: SDSWZ · 여러 개는 쉼표로",
                           help="품번 일부만 넣어도 돼요. 쉼표나 띄어쓰기로 여러 개를 넣으면 하나라도 맞는 품번을 모두 보여줘요.")
-        g1, g2, g3, g4, g5 = st.columns([1, 1, 1, 1.5, 0.8])
+        if st.session_state.get("cvx_view") not in (CVX_VIEW_TOTAL, CVX_VIEW_DETAIL):
+            st.session_state.pop("cvx_view", None)       # 항목76: 옛 보기 이름('TOTAL만 보기')이 남아 있으면 초기화
+        g1, g2, g3, g4 = st.columns([1, 1, 1, 2.3])
         fee0 = g1.number_input("온라인통합몰 수수료(%)", 0.0, 100.0, CVX_FEE_DEFAULT[0], 0.5,
                                format="%.1f", key="cvx_fee0")
         fee1 = g2.number_input("네이버통합 수수료(%)", 0.0, 100.0, CVX_FEE_DEFAULT[1], 0.5,
@@ -13486,13 +13560,28 @@ def render_own_vs_ext(df):
         fee2 = g3.number_input("외부몰 통합 수수료(%)", 0.0, 100.0, CVX_FEE_DEFAULT[2], 0.5,
                                format="%.1f", key="cvx_fee2")
         view = g4.radio("보기", [CVX_VIEW_TOTAL, CVX_VIEW_DETAIL], horizontal=True, key="cvx_view")
-        g5.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-        run = g5.form_submit_button("🔍 조회", type="primary", use_container_width=True)
+        # 항목76: 연차별 평가감(%) 4칸 + 적용 여부 + 조회
+        h1, h2, h3, h4, h5 = st.columns([1, 1, 1, 1, 1.3])
+        vals = [hc.number_input(f"({k + 1}년차) 평가감(%)", 0.0, 100.0, CVX_VAL_DEFAULT[k], 5.0,
+                                format="%.0f", key=f"cvx_val{k + 1}")
+                for k, hc in enumerate((h1, h2, h3, h4))]
+        use_val = h5.checkbox("평가감 적용 여부", value=False, key="cvx_val_on",
+                              help="켜면 원가를 연차별로 깎아서(누적) 매출이익·순이익·순이익률을 계산해요. "
+                                   "신상·내년신상은 원가 100%, 5년차 이상은 4년차까지의 누적을 그대로 써요.")
+        run = h5.form_submit_button("🔍 조회", type="primary", use_container_width=True)
     if _need_search("cvx_go", run):
         return
     if not (isinstance(rng, (list, tuple)) and len(rng) == 2):
         st.info("기간(시작~끝)을 선택하세요.")
         return
+    if use_val:                                            # 항목76: 누적 평가감은 100%를 넘을 수 없음(원가 0원 미만 방지)
+        _cum = 0.0
+        for k, v in enumerate(vals):
+            if _cum + float(v) > 100.0 + 1e-9:
+                st.error(f"평가감 누적이 100%를 넘어요 — {k + 1}년차는 최대 **{100.0 - _cum:.0f}%** 까지 넣을 수 있어요 "
+                         f"(1~{k}년차 누적 {_cum:.0f}%). 숫자를 고친 뒤 다시 🔍 조회를 눌러주세요.")
+                return
+            _cum += float(v)
     s, e = pd.to_datetime(rng[0]), pd.to_datetime(rng[1])
     beyond_upload_note(e, dmax, yoy=False)
     m = (df["_판매일"] >= s) & (df["_판매일"] <= e)
@@ -13512,7 +13601,8 @@ def render_own_vs_ext(df):
         for t in toks:
             pm |= pn_up.str.contains(t, regex=False)
         m &= pm
-    use = [c for c in ("품번", "매장코드", "_수량", "_매출액", "_최초가매출", "원가(VAT+)") if c in df.columns]
+    use = [c for c in ("품번", "매장코드", "_수량", "_매출액", "_최초가매출", "원가(VAT+)", "아이템", "연차")
+           if c in df.columns]
     sub = df.loc[m, use]
     if sub.empty:
         st.info("선택한 조건에 판매 데이터가 없어요.")
@@ -13522,15 +13612,31 @@ def render_own_vs_ext(df):
     if "원가(VAT+)" in sub.columns and sub["원가(VAT+)"].isna().any():
         uc = cvx_unit_cost(df.loc[df["품번"].astype(str).str.strip().str.upper().isin(
             set(sub["품번"].astype(str).str.strip().str.upper())), ["품번", "_수량", "원가(VAT+)"]])
-    raw, info = cvx_compute(sub, fees, uc)
+    rates = [float(v) / 100.0 for v in vals]
+    ratio = None
+    if use_val:
+        ratio = (cvx_cost_ratio(sub["연차"], rates) if "연차" in sub.columns else None)
+    cats = None
+    if view == CVX_VIEW_TOTAL:
+        _mid = cvx_mid_map()
+        cats = cvx_item_codes(sub).map(_mid).fillna(CVX_UNMAPPED).to_numpy()
+    raw, info, raw_cat = cvx_compute(sub, fees, uc, ratio=ratio, cats=cats)
     del sub
+    if use_val:
+        _rem = cvx_val_remain(rates)
+        val_txt = (" · **평가감 적용** " + " / ".join(f"{k}년차 {vals[k - 1]:.0f}%(원가 {_rem[k] * 100:.0f}%)"
+                                                   for k in range(1, 5)))
+    else:
+        val_txt = " · 평가감 미적용(원가 100%)"
 
     flt = [f"{nm}: {'·'.join(map(str, v))}" for nm, v in
            (("브랜드", selb), ("아이템", seli), ("연차", sela), ("시즌", sels)) if v]
     if toks:
         flt.append("품번: " + "·".join(toks))
     st.caption(f"조회기간 **{s.date()} ~ {e.date()}** · 수수료 통합몰 {fee0:.1f}% · 네이버 {fee1:.1f}% · "
-               f"외부몰 {fee2:.1f}%" + (" · " + " / ".join(flt) if flt else " · 조건: 전체"))
+               f"외부몰 {fee2:.1f}%" + (" · " + " / ".join(flt) if flt else " · 조건: 전체") + val_txt)
+    if use_val and ratio is None:
+        st.warning("로우데이터에 연차 정보가 없어 평가감을 적용하지 못했어요(원가 100%로 계산).")
 
     # ── 채널별 요약 카드 (TOTAL 행) ──
     tot = raw.loc["TOTAL"]
@@ -13560,13 +13666,14 @@ def render_own_vs_ext(df):
             st.caption(f"⚠️ 원가를 구할 수 없는 품번 {_np:,}개(매출 {_mm(info['miss_rev']):,.1f}백만)는 이익 칸을 '–'로 두고 "
                        "TOTAL의 매출이익·유통수수료·순이익·순이익률 계산에서도 뺐어요.")
 
-    shown = raw.iloc[:1] if view == CVX_VIEW_TOTAL else raw
+    shown = raw_cat if (view == CVX_VIEW_TOTAL and raw_cat is not None) else (raw.iloc[:1] if view == CVX_VIEW_TOTAL else raw)
     disp = cvx_display(shown)
     t1, t2 = st.columns([5, 1])
-    t1.markdown("##### 채널별 수익 비교" + (" (TOTAL)" if view == CVX_VIEW_TOTAL else f" (품번 {len(raw) - 1:,}개)")
+    t1.markdown("##### 채널별 수익 비교" + (f" (TOTAL & 중카테고리 {len(shown) - 1:,}개)" if view == CVX_VIEW_TOTAL
+                                       else f" (품번 {len(raw) - 1:,}개)")
                 + "<span style='float:right;color:#888;font-weight:400;font-size:0.78rem;'>[금액: 원 / VAT+]</span>",
                 unsafe_allow_html=True)
-    t2.download_button("⬇ 엑셀", cvx_excel_bytes(disp, shown, "자사몰VS외부몰"),
+    t2.download_button("⬇ 엑셀", cvx_excel_bytes(disp, shown, "자사몰VS외부몰" + ("_평가감" if use_val else "")),
                        file_name=f"자사몰VS외부몰판매_{s.date()}_{e.date()}.xlsx",
                        mime=XLSX_MIME, key="cvx_xls", use_container_width=True)
     css = cvx_style_matrix(shown)
@@ -13581,7 +13688,7 @@ def render_own_vs_ext(df):
         sty = disp.iloc[:301].style.apply(lambda _x: css_v, axis=None).set_table_styles(sty.table_styles,
                                                                                         overwrite=False)
     # 목업처럼 '품번' 라벨을 두 번째 헤더 줄(지표명 줄) 왼쪽에 두고, 인덱스 이름 전용 빈 줄은 숨김
-    sty.data.columns.names = [None, "품번"]
+    sty.data.columns.names = [None, shown.index.name or "품번"]
     sty = sty.hide(axis="index", names=True)
     render_styled_table(sty, extra_class="erp-cvx", extra_css=(
         "<style>table.erp-cvx th, table.erp-cvx td{padding:4px 6px;font-size:0.78rem;}"
@@ -13595,6 +13702,10 @@ def render_own_vs_ext(df):
             "- 행마다 순이익률이 가장 높은 채널은 초록, 순이익이 마이너스면 빨강으로 표시해요.\n"
             "- 원가가 비어 있는 거래줄은 같은 품번의 평균 원가 단가(원가 합 ÷ 판매수량)로 채워요. "
             "그래도 원가를 모르는 품번은 이익 칸이 '–'이고, TOTAL의 매출이익·유통수수료·순이익·순이익률 계산에서도 빠져요.\n"
+            "- **TOTAL&중카테고리 요약**: TOTAL 아래에 아이템 마스터의 중카테고리(마스터 표기 그대로) 기준 요약을 붙여요. "
+            "마스터에 없는 아이템 코드는 '미분류'로 모아요.\n"
+            "- **평가감 적용**: 원가 × (1 − 해당 연차까지의 평가감 누적). 예) 40/30/30이면 1년차 원가 60% · 2년차 30% · 3년차 0%. "
+            "신상·내년신상은 원가 100%, 5년차 이상은 4년차까지의 누적을 그대로 써요. 누적은 100%를 넘을 수 없어요(원가 0원 미만 없음).\n"
             "- 인건비·물류비·반품비 같은 다른 비용은 넣지 않았어요.")
 
 
