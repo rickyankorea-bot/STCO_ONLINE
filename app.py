@@ -28,6 +28,8 @@ import gc
 import hmac
 import math
 import hashlib
+import time
+import threading
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote_plus
 
@@ -478,6 +480,7 @@ def _existing_columns(conn, eng):
 @st.cache_resource(ttl=21600)
 def load_db():
     """필요한 컬럼만 청크 단위로 읽어 category/downcast로 적재 (대용량 메모리 최적화)."""
+    _t_ld = time.perf_counter()   # 261220 속도진단: DB에서 새로 불러올 때(캐시 미스)만 이 본문이 실행됨
     eng = get_engine()
     try:
         with eng.connect() as conn:
@@ -531,7 +534,202 @@ def load_db():
         df["아이템그룹"] = df["아이템"].astype(str).str.strip().str.upper().map(get_itemgroup_map()).fillna("기타")
     if "판매연도" in df.columns and "연도" in df.columns:
         df["연차"] = year_age_series(df["판매연도"], df["연도"])
+    _PERF_STATE["load_count"] += 1
+    _PERF_STATE["last_load_ms"] = int((time.perf_counter() - _t_ld) * 1000)
     return df
+
+
+# ==============================================================================
+# 261220 ⏱️ 속도 진단 — 화면이 한 번 그려질 때마다 서버 처리 시간을 구간별로 기록(perf_log 테이블)
+#   · pre    = 로그인 확인 + 사이드바(세션 갱신·DB 건수 조회 등) — DB 왕복이 몇 번 들어 있음
+#   · load   = 매출 데이터 준비(load_db). 평소엔 캐시라 0에 가깝고, 캐시 미스면 DB에서 새로 읽음
+#   · render = 선택한 메뉴 계산·표/그래프 그리기
+#   · total  = 서버가 화면을 만드는 데 쓴 전체 시간(브라우저 표시·인터넷 왕복 시간은 별도 측정)
+#   기록은 별도 스레드에서 저장 → 화면 속도에 영향 없음. 30일 지난 기록은 자동 정리.
+# ==============================================================================
+PERF_TABLE = "perf_log"
+_PERF_STATE = {"load_count": 0, "last_load_ms": 0, "table_ok": False}
+
+
+def _rss_mb():
+    """현재 앱 프로세스 메모리 사용량(MB). 리눅스(/proc)에서만, 못 구하면 -1."""
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(int(line.split()[1]) / 1024)
+    except Exception:
+        pass
+    return -1
+
+
+def _ensure_perf_table(eng=None):
+    if _PERF_STATE["table_ok"]:
+        return
+    with (eng or get_engine()).begin() as conn:
+        conn.exec_driver_sql(
+            f'CREATE TABLE IF NOT EXISTS "{PERF_TABLE}" ('
+            '"ts" TEXT, "username" TEXT, "menu" TEXT, "total_ms" INTEGER, "pre_ms" INTEGER, '
+            '"load_ms" INTEGER, "render_ms" INTEGER, "cache_miss" TEXT, "rss_mb" INTEGER)')
+    _PERF_STATE["table_ok"] = True
+
+
+def _perf_write(eng, row):
+    try:
+        _ensure_perf_table(eng)
+        with eng.begin() as conn:
+            conn.execute(text(
+                f'INSERT INTO "{PERF_TABLE}" ("ts","username","menu","total_ms","pre_ms","load_ms",'
+                '"render_ms","cache_miss","rss_mb") VALUES (:ts,:u,:m,:t,:p,:l,:r,:c,:mem)'), row)
+            if hash(row["ts"]) % 200 == 0:   # 가끔(약 0.5%) 30일 지난 기록 정리
+                cut = (now_kst() - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+                conn.execute(text(f'DELETE FROM "{PERF_TABLE}" WHERE "ts" < :c'), {"c": cut})
+    except Exception:
+        pass
+
+
+def perf_log(menu, pt, cache_miss):
+    """main()에서 화면 1회 그리기가 끝날 때 호출. 저장은 백그라운드 스레드."""
+    try:
+        t_end = time.perf_counter()
+        t0 = pt.get("t0", t_end)
+        pre = pt.get("pre", t0)
+        load = pt.get("load", pre)
+        row = {"ts": now_kst().strftime("%Y-%m-%d %H:%M:%S"),
+               "u": st.session_state.get("auth_user", ""), "m": str(menu or ""),
+               "t": int((t_end - t0) * 1000), "p": int((pre - t0) * 1000),
+               "l": int((load - pre) * 1000), "r": int((t_end - load) * 1000),
+               "c": "Y" if cache_miss else "N", "mem": _rss_mb()}
+        # 엔진은 화면 쪽(메인 스레드)에서 꺼내 넘김 — 백그라운드 스레드에서 st 캐시 호출 안 하도록
+        threading.Thread(target=_perf_write, args=(get_engine(), row), daemon=True).start()
+    except Exception:
+        pass
+
+
+def _db_roundtrip_ms(n=5):
+    """DB(Supabase) 왕복 시간: SELECT 1 을 n번 → (최소, 중앙값) ms."""
+    out = []
+    eng = get_engine()
+    for _ in range(n):
+        t = time.perf_counter()
+        with eng.connect() as conn:
+            conn.exec_driver_sql("SELECT 1").fetchone()
+        out.append((time.perf_counter() - t) * 1000)
+    out.sort()
+    return int(out[0]), int(out[len(out) // 2])
+
+
+def render_perf_report(df):
+    """관리자 전용 ⏱️ 속도 진단 리포트(사이드바 토글로 열기)."""
+    import platform
+    st.subheader("⏱️ 속도 진단 리포트")
+    st.caption("화면이 한 번 그려질 때마다 서버 처리 시간을 자동 기록해요. "
+               "며칠 동안 평소처럼 쓰신 뒤 보시면 어느 메뉴·어느 구간이 느린지 숫자로 보여요.")
+
+    # ① 서버 환경
+    st.markdown("**① 지금 앱이 돌아가는 서버**")
+    try:
+        df_mb = int(df.memory_usage(deep=True).sum() / 1024 / 1024) if not df.empty else 0
+    except Exception:
+        df_mb = -1
+    env = pd.DataFrame([
+        ["CPU 코어 수(서버가 보고하는 값)", str(os.cpu_count())],
+        ["앱 메모리 사용량", f"{_rss_mb():,} MB  (Community Cloud 한도 약 2,700 MB)"],
+        ["매출 데이터", f"{len(df):,} 행 · 메모리 {df_mb:,} MB"],
+        ["데이터 새로 불러오기(캐시 미스) 소요", f"{_PERF_STATE['last_load_ms']:,} ms (이 서버가 켜진 뒤 마지막 1회)"],
+        ["서버 시간대 / 파이썬 / Streamlit",
+         f"{time.strftime('%Z')} / {platform.python_version()} / {st.__version__}"],
+        ["DB", backend_name()],
+    ], columns=["항목", "값"])
+    st.dataframe(env, hide_index=True, use_container_width=True)
+
+    # ② 왕복 시간 측정
+    st.markdown("**② 왕복 시간 측정 (버튼을 누를 때마다 새로 측정)**")
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("🗄️ 앱서버 ↔ DB 왕복 측정", use_container_width=True):
+            try:
+                mn, md = _db_roundtrip_ms()
+                st.session_state["_perf_db_rt"] = (mn, md, now_kst().strftime("%H:%M:%S"))
+            except Exception as ex:
+                st.error(f"측정 실패: {ex}")
+        if st.session_state.get("_perf_db_rt"):
+            mn, md, at = st.session_state["_perf_db_rt"]
+            st.metric("DB 왕복(중앙값)", f"{md} ms", help=f"최소 {mn} ms · {at} 측정 · 5회")
+            st.caption("같은 지역이면 보통 수 ms, 다른 대륙이면 100~200 ms 이상 나와요. "
+                       "클릭 1번에 DB 왕복이 여러 번 일어나서 이 숫자가 그대로 누적돼요.")
+    with c2:
+        if st.button("🌐 내 PC ↔ 앱서버 왕복 측정", use_container_width=True):
+            st.session_state["_perf_net_n"] = st.session_state.get("_perf_net_n", 0) + 1
+        if st.session_state.get("_perf_net_n") and _js_eval is not None:
+            js = ("(async function(){var u=new URL('_stcore/health', window.parent.location.href).href;"
+                  "var a=[];for(var i=0;i<6;i++){var t=performance.now();"
+                  "try{await fetch(u+'?t='+Date.now()+i,{cache:'no-store'});}catch(e){return -1;}"
+                  "a.push(performance.now()-t);}a.shift();a.sort(function(x,y){return x-y});"
+                  "return Math.round(a[Math.floor(a.length/2)]);})()")
+            v = _js_eval(js_expressions=js, key=f"_perf_net_{st.session_state['_perf_net_n']}")
+            if v is None:
+                st.caption("측정 중…")
+            elif float(v) < 0:
+                st.warning("측정 실패(브라우저가 요청을 막았어요)")
+            else:
+                st.metric("인터넷 왕복(중앙값)", f"{int(float(v))} ms", help="5회 측정 중앙값")
+                st.caption("국내 서버면 보통 10~30 ms, 미국 서버면 150 ms 안팎이에요. "
+                           "버튼·필터를 누를 때마다 이 시간이 기본으로 붙어요.")
+
+    # ③ 메뉴별 통계
+    st.markdown("**③ 메뉴별 서버 처리 시간 (단위: 초)**")
+    days = st.radio("기간", [1, 7, 30], index=1, horizontal=True,
+                    format_func=lambda d: f"최근 {d}일", key="_perf_days")
+    try:
+        _ensure_perf_table()
+        cut = (now_kst() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        with get_engine().connect() as conn:
+            lg = pd.read_sql(text(f'SELECT * FROM "{PERF_TABLE}" WHERE "ts" >= :c'), conn, params={"c": cut})
+    except Exception as ex:
+        st.error(f"기록을 읽지 못했어요: {ex}")
+        return
+    if lg.empty:
+        st.info("아직 기록이 없어요. 메뉴를 몇 번 눌러 보신 뒤 다시 열어 주세요.")
+        return
+    for c in ("total_ms", "pre_ms", "load_ms", "render_ms", "rss_mb"):
+        lg[c] = pd.to_numeric(lg[c], errors="coerce")
+    sec = lambda s: round(s / 1000, 2)
+    g = lg.groupby("menu")
+    tb = pd.DataFrame({
+        "횟수": g.size(),
+        "중앙값": g["total_ms"].median().map(sec),
+        "느린 10%(P90)": g["total_ms"].quantile(0.9).map(sec),
+        "최대": g["total_ms"].max().map(sec),
+        "└ 로그인·사이드바": g["pre_ms"].median().map(sec),
+        "└ 데이터 준비": g["load_ms"].median().map(sec),
+        "└ 메뉴 계산·그리기": g["render_ms"].median().map(sec),
+    }).sort_values("중앙값", ascending=False).reset_index().rename(columns={"menu": "메뉴"})
+    tot = lg["total_ms"]
+    tb.loc[len(tb)] = ["TOTAL", len(lg), sec(tot.median()), sec(tot.quantile(0.9)), sec(tot.max()),
+                       sec(lg["pre_ms"].median()), sec(lg["load_ms"].median()), sec(lg["render_ms"].median())]
+    st.dataframe(tb, hide_index=True, use_container_width=True)
+    st.caption("└ 3개 구간은 각각의 중앙값이라 합이 전체 중앙값과 꼭 같진 않아요. "
+               "여기 숫자는 '서버 처리 시간'이고, 실제 체감은 여기에 ② 인터넷 왕복 + 브라우저 그리기 시간이 더해져요.")
+
+    # ④ 캐시 미스(데이터 새로 불러오기) 기록
+    miss = lg[lg["cache_miss"] == "Y"]
+    st.markdown(f"**④ 데이터 새로 불러오기 발생 {len(miss)}회** — 서버 재시작·6시간 캐시 만료·데이터 적재 직후 첫 화면")
+    if not miss.empty:
+        st.dataframe(miss[["ts", "username", "menu", "load_ms", "total_ms", "rss_mb"]]
+                     .rename(columns={"ts": "시각", "username": "사용자", "menu": "메뉴",
+                                      "load_ms": "불러오기(ms)", "total_ms": "전체(ms)", "rss_mb": "메모리(MB)"})
+                     .sort_values("시각", ascending=False), hide_index=True, use_container_width=True)
+
+    # ⑤ 시간대·메모리
+    st.markdown("**⑤ 시간대별 중앙값(초) · 최대 메모리(MB)**")
+    lg["시"] = lg["ts"].astype(str).str[11:13]
+    hh = lg.groupby("시").agg(횟수=("total_ms", "size"), 중앙값=("total_ms", "median"),
+                             최대메모리=("rss_mb", "max")).reset_index()
+    hh["중앙값"] = hh["중앙값"].map(sec)
+    st.dataframe(hh, hide_index=True, use_container_width=True)
+    st.download_button("📥 원본 기록 CSV 받기", lg.drop(columns=["시"]).to_csv(index=False).encode("utf-8-sig"),
+                       file_name=f"속도진단_{now_kst().strftime('%y%m%d')}.csv", mime="text/csv")
 
 
 def db_row_count():
@@ -1821,6 +2019,74 @@ def _musinsa_merge_help():
             "매장 기준정보의 '매장통합(전년대비)' 칸 기준 · 매장별 보기에 적용돼요.")
 
 
+def _cb_merge_channels(frame, merge_coupang=False, merge_naver=False, merge_musinsa=False):
+    """항목73(261220): 유통별 세부 분석용 매장 합쳐보기. 이 메뉴의 표는 '_채널'(매장명) 기준으로 줄을 만들기 때문에
+    매장코드와 _채널을 함께 바꾼다.
+    · 쿠팡: SD185+SD184 → '쿠팡합계' · 네이버: SD165+SD174 → '네이버합계' (항목49·50과 같은 코드·이름)
+    · 무신사: 매장 기준정보 '매장통합(전년대비)' 칸의 옛 코드(기본 SD157) → 올해 코드(SD182)·올해 매장명(항목56과 같은 규칙)
+    원본(캐시 df)은 건드리지 않고 사본만 바꾼다. 해당 매장 행이 없으면 원본 그대로 반환."""
+    if frame is None or frame.empty or "매장코드" not in frame.columns:
+        return frame
+    groups = _store_merge_groups(merge_coupang, merge_naver, merge_musinsa)
+    if not groups:
+        return frame
+    c = frame["매장코드"].astype(str).str.strip()
+    hits = [(c.isin(codes), new_code, new_name) for codes, new_code, new_name in groups]
+    if not any(h.any() for h, _, _ in hits):
+        return frame
+    out = frame.copy()
+    code = c.astype(object)
+    # 항목74: 매장명 기준 표(월간 매장별·복종별 등)도 같이 쓰도록 '매장명'도 함께 바꿈
+    names = {col: out[col].astype(object) for col in ("_채널", "매장명") if col in out.columns}
+    for h, new_code, new_name in hits:
+        if h.any():
+            code = code.where(~h, new_code)
+            for col in names:
+                names[col] = names[col].where(~h, new_name)
+    out["매장코드"] = code
+    for col, v in names.items():
+        out[col] = v
+    return out
+
+
+def _store_merge_groups(merge_coupang=False, merge_naver=False, merge_musinsa=False):
+    """항목74(261220): 매장 합치기 3종 정의 [(원래 코드들, 새 매장코드, 새 매장명)…] — 모든 매장별·유통별 화면 공통."""
+    groups = []
+    if merge_coupang:
+        groups.append((COUPANG_MERGE_CODES, COUPANG_MERGE_NAME, COUPANG_MERGE_NAME))
+    if merge_naver:
+        groups.append((NAVER_MERGE_CODES, NAVER_MERGE_NAME, NAVER_MERGE_NAME))
+    if merge_musinsa:
+        tgt, codes, tname, _olds = _musinsa_merge_info()
+        groups.append((codes, tgt, tname))
+    return groups
+
+
+def _store_merge_checkboxes(cols, prefix, scope="매장 줄"):
+    """항목74(261220): 매장 합치기 3종 체크박스(문구 통일) — cols = 칸 3개. 반환 (쿠팡, 네이버, 무신사)."""
+    cpm = cols[0].checkbox("쿠팡매장 합치기 (SD 쿠팡(그로스) + SD 쿠팡 → 쿠팡합계)", key=f"{prefix}_cpmerge",
+                           help=f"{scope}에 적용돼요.")
+    nvm = cols[1].checkbox("네이버 통합 (SD 네이버스토어 + SD N오늘배송 → 네이버합계)", key=f"{prefix}_nvmerge",
+                           help=f"{scope}에 적용돼요.")
+    msm = cols[2].checkbox("무신사 전년매장 통합 (SD 무신사(웍스바이) → SD 무신사)", key=f"{prefix}_msmerge",
+                           help=_musinsa_merge_help())
+    return cpm, nvm, msm
+
+
+def _store_merge_note(cpm, nvm, msm):
+    """적용 중인 합치기를 한 줄로 안내."""
+    tx = []
+    if cpm:
+        tx.append(f"{COUPANG_MERGE_NAME} = {' + '.join(COUPANG_MERGE_CODES)}")
+    if nvm:
+        tx.append(f"{NAVER_MERGE_NAME} = {' + '.join(NAVER_MERGE_CODES)}")
+    if msm:
+        tgt, _c, tname, olds = _musinsa_merge_info()
+        tx.append(f"{tname}({tgt}) ← " + ", ".join(o for o, _n in olds))
+    if tx:
+        st.caption("🔗 매장 합치기 적용 중: " + " · ".join(tx))
+
+
 def _merge_coupang_codes(frame):
     """(항목49 호환) 쿠팡 두 매장만 '쿠팡합계'로 합친 사본."""
     return _merge_store_codes(frame, [(COUPANG_MERGE_CODES, COUPANG_MERGE_NAME)])
@@ -3022,61 +3288,32 @@ def _best_fmt(det, tot):
     return disp
 
 
-def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
-    """매장별 BEST 상품 본체. cur=조회기간, cur_y=연간누계(둘 다 상단 조회 폼 필터 적용 후).
+def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None, picks=None, selpd="조회기간",
+                       selsort="판매수량", topn=10):
+    """매장별 BEST 상품 본체. cur=조회기간, cur_y=연간누계(둘 다 상단 조회 폼 필터 적용 후, 매장 합치기 전 원본).
 
-    항목60(261216): 별도 메뉴(🏆 매장별 BEST 상품)로 분리. 브랜드·연차·시즌·아이템·매장 담당은 상단 조회 폼으로
-    올렸고(중복 필터 제거), 여기엔 바로 반영되는 보기 옵션(유통 채널·기간·순위 기준·표시 개수)만 남김.
+    항목60(261216): 별도 메뉴(🏆 매장별 BEST 상품)로 분리.
+    항목75(261221): '보기 옵션'(유통 채널 매장 1~7·기간·순위 기준·표시 개수)을 조회 폼 안으로 올림 —
+      메뉴를 열자마자 매장을 고르고 🔍 조회. 여기서는 위젯 없이 값만 받는다.
+      picks = [(표시이름, 매장코드 집합)…] 고른 순서대로(합치기 반영된 이름·코드).
     flt_txt = 상단 폼에서 고른 필터 요약 리스트(제목 줄 표시용).
     """
-    pool = cur_y if (cur_y is not None and not cur_y.empty) else cur
-    if pool is None or pool.empty or "_채널" not in pool.columns:
+    if (cur is None or cur.empty) and (cur_y is None or cur_y.empty):
         st.info("표시할 판매 데이터가 없어요.")
         return
-
-    # 유통 채널 선택지 = 상단 조건(매장 담당 포함)에 맞는 매장만, 연간누계 실판매금액 큰 순
-    _rev = pool.groupby(pool["_채널"].astype(str), observed=True)["_매출액"].sum().sort_values(ascending=False)
-    ch_opts = [c for c in _rev.index if c not in ("", "nan", "None")]
-    if cur is not None and not cur.empty and "_채널" in cur.columns:
-        ch_opts += [c for c in sorted({str(v) for v in cur["_채널"].dropna().unique()})
-                    if c not in set(ch_opts) and c not in ("", "nan", "None")]
     _pd_txt = {"조회기간": f"조회기간 ({s.month:02d}/{s.day:02d}~{e.month:02d}/{e.day:02d})",
                "연간누계": f"연간누계 ({y_start.month:02d}/{y_start.day:02d}~{e.month:02d}/{e.day:02d})"}
-    # 보기 옵션 — 고르는 즉시 반영(🔍 조회 불필요). 261007 교훈: 폼 안에 두면 '선택이 안 먹는다'로 보였다.
-    # 항목61(261216): 유통 채널 multiselect(빨간 칩) → 매장 1~7 기본 선택칸(selectbox) 7개.
-    #   칸마다 매장 1개, '— 선택 안 함'이면 비움. 전부 비우면 '전체' 1줄. 같은 매장을 두 칸에 고르면 한 번만.
-    #   조회 조건(매장 담당 등)이 바뀌어 선택지에서 사라진 매장은 그 칸을 자동으로 비운다.
-    _NONE = "— 선택 안 함"
-    slot_opts = [_NONE] + ch_opts
-    for i in range(1, _BEST_MAX_STORES + 1):
-        k = f"cb_best_s{i}"
-        if st.session_state.get(k) not in (None, *slot_opts):
-            st.session_state[k] = _NONE
-    # 항목62(261216): '보기 옵션'·'유통 채널' 안내를 한 블록으로 합치고 음수 여백 제거(글씨 겹침 수정)
-    st.markdown("<div style='margin:14px 0 4px;line-height:1.6;'>"
-                "<div style='font-size:0.95rem;font-weight:600;color:#1d1d1f;'>보기 옵션 "
-                "<span style='font-size:0.78rem;font-weight:400;color:#999;'>"
-                "(고르는 즉시 반영 — 🔍 조회 다시 누를 필요 없어요)</span></div>"
-                "<div style='font-size:0.85rem;color:#444;'>유통 채널 "
-                f"<span style='color:#999;'>(최대 {_BEST_MAX_STORES}개 · 맨 윗줄 '전체'는 항상 고정 · 고른 매장은 그 아래 한 줄씩)</span>"
-                "</div></div>", unsafe_allow_html=True)
-    sc = st.columns(_BEST_MAX_STORES)
-    picked = [sc[i - 1].selectbox(f"매장 {i}", slot_opts, key=f"cb_best_s{i}") for i in range(1, _BEST_MAX_STORES + 1)]
-    selch = list(dict.fromkeys(p for p in picked if p and p != _NONE))
-    b2, b3, b4, _bsp = st.columns([2.2, 1.6, 0.9, 2.3])
-    selpd = b2.radio("기간", ["조회기간", "연간누계"], horizontal=True, key="cb_best_pd",
-                     format_func=lambda o: _pd_txt[o])
-    selsort = b3.radio("순위 기준", list(_BEST_SORTS), horizontal=True, key="cb_best_sort")
-    topn = b4.number_input("표시 개수", min_value=5, max_value=500, value=10, step=5, key="cb_best_n")
+    picks = list(picks or [])
+    selch = [nm for nm, _c in picks]
     _flt = list(flt_txt or [])
     base = cur if selpd == "조회기간" else cur_y
 
     # 블록 = (제목, 데이터). 항목67(261217): '전체' 블록은 매장 선택과 무관하게 항상 맨 윗줄 고정,
     #   그 아래로 선택한 매장마다 1개 블록(선택한 순서대로). 전체 = 상단 조회 조건에 맞는 모든 매장 합계.
     groups = [("전체", base)]
-    if selch and base is not None and not base.empty:
-        _chs = base["_채널"].astype(str)
-        groups += [(c, base[_chs == c]) for c in selch]
+    if picks and base is not None and not base.empty:
+        _codes = base["매장코드"].astype(str).str.strip()
+        groups += [(nm, base[_codes.isin(cs)]) for nm, cs in picks]   # 항목75: 매장코드 기준(합치기 = 코드 묶음)
     blocks = []
     try:
         for name, sub in groups:
@@ -3123,7 +3360,7 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
                 + "".join(_best_card_row(name, det, tot, _th, n) for name, det, tot in blocks) + "</div>",
                 unsafe_allow_html=True)
     _more = max(len(d) for _, d, _ in blocks) > n
-    st.caption("※ 위 🔍 조회 조건(기간·브랜드·연차·시즌·아이템·매장 담당)이 적용된 데이터에서, 보기 옵션의 유통 채널을 "
+    st.caption("※ 위 🔍 조회 조건(기간·브랜드·연차·시즌·아이템·매장 담당)이 적용된 데이터에서, 유통 채널(매장)을 "
                "최대 7개까지 골라 매장마다 BEST를 가로 한 줄로 보여줘요(맨 윗줄 '전체'는 항상 고정 · 매장 줄은 합산 아님 · 옆으로 스크롤). "
                "카드 정보 = 품번 / 기간 판매수량 / 기간 실판가 / 평균실판가 (할인율). 왼쪽 검정 칸 아래 작은 숫자 = "
                "그 매장 전체 판매수량·실판가합계. 할인율=1−실판가합계÷택가합계(택가=최초가×수량). 반품은 수량·금액에서 "
@@ -3132,12 +3369,55 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None):
                + (f" 화면엔 매장마다 상위 {n:,}개만 보여요 — 전체는 '⬇ 엑셀(전체)'로 받아주세요." if _more else ""))
 
 
+def _best_store_options(df):
+    """항목75(261221): 조회 전에 고를 매장 선택지 — 데이터 전체 기준(최신 연도 실판매금액 큰 순).
+    반환 (선택지 이름 리스트, {이름: 매장코드 집합}). 쿠팡합계·네이버합계는 원래 매장 바로 앞에 끼워 넣음."""
+    if df is None or df.empty or "_채널" not in df.columns or "매장코드" not in df.columns:
+        return [], {}
+    pair = df[["_채널", "매장코드"]].astype(str).apply(lambda c: c.str.strip()).drop_duplicates()
+    pair = pair[~pair["_채널"].isin(["", "nan", "None"])]
+    name_codes = {}
+    for nm, cd in zip(pair["_채널"], pair["매장코드"]):
+        name_codes.setdefault(nm, set()).add(cd)
+    yr = df["_판매일"].max().year
+    cy = df[df["_판매일"].dt.year == yr]
+    rev = cy.groupby(cy["_채널"].astype(str).str.strip(), observed=True)["_매출액"].sum().sort_values(ascending=False)
+    names = [n for n in rev.index if n in name_codes]
+    names += sorted(n for n in name_codes if n not in set(names))
+    # 합친 이름(쿠팡합계·네이버합계)도 선택지로 — 원래 매장 중 첫 번째 바로 앞에
+    for codes, gname in ((COUPANG_MERGE_CODES, COUPANG_MERGE_NAME), (NAVER_MERGE_CODES, NAVER_MERGE_NAME)):
+        members = [n for n in names if name_codes[n] & set(codes)]
+        if members and gname not in name_codes:
+            name_codes[gname] = set(codes)
+            names.insert(names.index(members[0]), gname)
+    return names, name_codes
+
+
+def _best_resolve_picks(picked, name_codes, cpm, nvm, msm):
+    """항목75: 고른 매장 이름 → [(표시이름, 매장코드 집합)…]. 매장 합치기가 켜져 있으면 원래 매장을 합친 이름으로 바꿈
+    (같은 이름은 한 번만). 무신사 통합이 켜져 있으면 SD 무신사 줄에 옛 코드도 포함."""
+    groups = _store_merge_groups(cpm, nvm, msm)   # [(코드들, 새코드, 새이름)]
+    out, seen = [], set()
+    for nm in picked:
+        cs = set(name_codes.get(nm, set()))
+        if not cs:
+            continue
+        for codes, _nc, gname in groups:
+            if cs & set(codes):
+                nm, cs = gname, set(codes)
+                break
+        if nm not in seen:
+            seen.add(nm)
+            out.append((nm, cs))
+    return out
+
+
 def render_store_best_menu(df):
     """항목60(261216): 🏆 매장별 BEST 상품 — 유통별 세부 분석의 B표를 별도 메뉴로 분리.
 
-    상단 조회 폼 = 유통별 세부 분석과 같은 구성(조회기간 시작·종료 / 브랜드·연차·시즌 / 매장 담당) + 아이템(그룹).
-    🔍 조회로 데이터 범위를 정하고, 아래 보기 옵션(유통 채널 최대 7개·기간·순위·표시 개수)은 즉시 반영.
-    매장 담당을 고르면 유통 채널 선택지가 그 담당 매장으로 좁혀진다.
+    항목75(261221): 메뉴를 열면 조회 폼 안에 유통 채널(매장 1~7)·기간·순위 기준·표시 개수가 처음부터 함께 보임 →
+    매장을 먼저 고르고 🔍 조회(조회 후에만 나타나던 '보기 옵션' 블록 폐지).
+    매장 선택지는 데이터 전체 기준 — 매장 담당 필터는 데이터에만 적용(담당 밖 매장을 고르면 '판매 데이터 없음' 줄).
     """
     st.subheader("🏆 매장별 BEST 상품")
     if df.empty or "_판매일" not in df.columns or df["_판매일"].notna().sum() == 0:
@@ -3159,6 +3439,14 @@ def render_store_best_menu(df):
         v = {str(x) for x in df[col].dropna().unique()} - {"", "nan", "None"}
         return sorted(v, key=key) if key else sorted(v)
 
+    ch_opts, name_codes = _best_store_options(df)
+    _NONE = "— 선택 안 함"
+    slot_opts = [_NONE] + ch_opts
+    for i in range(1, _BEST_MAX_STORES + 1):       # 선택지에서 사라진 매장은 칸 비우기(폼 생성 전이라 안전)
+        k = f"cb_best_s{i}"
+        if st.session_state.get(k) not in (None, *slot_opts):
+            st.session_state[k] = _NONE
+
     st.caption("매장별로 많이 팔린 상품을 자사몰 이미지와 함께 보여드려요 · 금액 원(VAT+) · 기본기간=최근 1주")
     with st.form("bst_form"):
         rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=year_end_of(dmax),
@@ -3173,11 +3461,25 @@ def render_store_best_menu(df):
         _mans = sorted({str(m).strip() for m in mgr.dropna().astype(str)
                         if str(m).strip() and str(m).strip().lower() not in ("nan", "none")})
         selm = f5.multiselect("매장 담당", _mans, default=[], placeholder="전체", key="bst_mgr",
-                              help="고르면 아래 '유통 채널' 선택지가 그 담당 매장으로 좁혀져요.")
-        run = st.form_submit_button("🔍 조회", type="primary")
+                              help="데이터를 그 담당 매장으로 좁혀요(맨 윗줄 '전체'도 담당 매장 합계).")
+        # 항목75(261221): 유통 채널(매장 1~7) — 조회 전에 바로 고를 수 있게 폼 안으로
+        st.markdown("<div style='margin:6px 0 2px;font-size:0.85rem;color:#444;'>유통 채널 "
+                    f"<span style='color:#999;'>(최대 {_BEST_MAX_STORES}개 · 맨 윗줄 '전체'는 항상 고정 · "
+                    "고른 매장은 그 아래 한 줄씩 · 비워두면 '전체'만)</span></div>", unsafe_allow_html=True)
+        sc = st.columns(_BEST_MAX_STORES)
+        picked = [sc[i - 1].selectbox(f"매장 {i}", slot_opts, key=f"cb_best_s{i}")
+                  for i in range(1, _BEST_MAX_STORES + 1)]
+        b2, b3, b4, _bsp = st.columns([2.2, 1.6, 0.9, 2.3])
+        selpd = b2.radio("기간", ["조회기간", "연간누계"], horizontal=True, key="cb_best_pd",
+                         format_func=lambda o: "연간누계 (1/1~종료일)" if o == "연간누계" else o)
+        selsort = b3.radio("순위 기준", list(_BEST_SORTS), horizontal=True, key="cb_best_sort")
+        topn = b4.number_input("표시 개수", min_value=5, max_value=500, value=10, step=5, key="cb_best_n")
+        # 항목74(261220): 매장 합치기 3종 — 조회 버튼 옆 체크박스(유통별 세부 분석과 같은 배치)
+        rb1, rb2, rb3, rb4 = st.columns([0.8, 2.0, 2.0, 2.0])
+        run = rb1.form_submit_button("🔍 조회", type="primary")
+        bst_cpm, bst_nvm, bst_msm = _store_merge_checkboxes((rb2, rb3, rb4), "bst", "유통 채널 매장별 카드")
     if _need_search("bst_go", run):
-        st.caption("조건을 고르고 🔍 조회를 눌러주세요. 조회 후 아래에서 유통 채널(최대 7개)·기간·순위 기준·"
-                   "표시 개수를 바로 바꿔볼 수 있어요.")
+        st.caption("기간·조건과 유통 채널(매장 최대 7개)·기간·순위 기준·표시 개수를 고르고 🔍 조회를 눌러주세요.")
         return
     if not (isinstance(rng, (list, tuple)) and len(rng) == 2):
         st.info("기간(시작~끝)을 선택하세요.")
@@ -3197,11 +3499,14 @@ def render_store_best_menu(df):
     if selm:
         m &= mgr.astype(str).str.strip().isin(selm)
     base = df[m]
+    picks = _best_resolve_picks([p for p in picked if p and p != _NONE], name_codes, bst_cpm, bst_nvm, bst_msm)
+    _store_merge_note(bst_cpm, bst_nvm, bst_msm)
     cur = base[(base["_판매일"] >= s) & (base["_판매일"] <= e)]
     cur_y = base[(base["_판매일"] >= y_start) & (base["_판매일"] <= e)]
     flt = [f"{nm}: {'·'.join(map(str, v))}" for nm, v in
            (("브랜드", selb), ("연차", sela), ("시즌", sels), ("아이템", seli), ("담당", selm)) if v]
-    _render_store_best(cur, cur_y, s, e, y_start, flt_txt=flt)
+    _render_store_best(cur, cur_y, s, e, y_start, flt_txt=flt, picks=picks, selpd=selpd,
+                       selsort=selsort, topn=topn)
 
 
 def render_channel_brand(df):
@@ -3247,7 +3552,10 @@ def render_channel_brand(df):
         selm = cb4.multiselect("매장 담당", _mans, default=[], placeholder="전체", key="cb_mgr")
         if not _mans:
             st.caption("※ 매장 기준정보(담당자)가 없어 담당자 컬럼·필터가 비어 있어요 — 사이드바에서 매장 기준정보를 업로드하면 채워져요.")
-        run = st.form_submit_button("🔍 조회", type="primary")
+        # 항목73(261220): 주간현황(항목49·50·56)과 같은 매장 합쳐보기 3종 — 조회 버튼 옆 체크박스
+        rb1, rb2, rb3, rb4 = st.columns([0.8, 2.0, 2.0, 2.0])
+        run = rb1.form_submit_button("🔍 조회", type="primary")
+        cb_cpm, cb_nvm, cb_msm = _store_merge_checkboxes((rb2, rb3, rb4), "cb", "A표·B표(채널별 추세)의 매장 줄")
     if _need_search("cb_go", run):
         # 2026-08-06: 조회 전에도 표 헤더(구조)만 미리 보여줌 — 실제 계산 없음(perf_table 참고).
         _empty = pd.DataFrame()
@@ -3269,6 +3577,8 @@ def render_channel_brand(df):
     s, e = pd.to_datetime(rng[0]), pd.to_datetime(rng[1])
     beyond_upload_note(e, dmax)   # 항목38
     cy_cb = int(e.year)   # 2026-08-07 버그수정: 표 연도 라벨을 조회기간 종료일 기준으로 동적 계산
+    # 항목73(261220): 매장 합쳐보기 — 표의 줄 기준(_채널=매장명)과 매장코드를 함께 바꾼 사본으로 이후 계산
+    d = _cb_merge_channels(d, cb_cpm, cb_nvm, cb_msm)
     base = d
     if selb and "브랜드명" in base.columns:
         base = base[base["브랜드명"].isin(selb)]
@@ -3947,7 +4257,7 @@ def render_category_mix(df):
                                key="cm_rng", hint=f"기본: 최근 1주 · {dmax.year}-12-31까지 선택 가능")
         # 항목69(261217): 2줄 = 비교 기준 · 카테고리 기준 나란히 / 3줄 = 브랜드 · 아이템(신규) · 시즌 · 연차 · 담당
         # 항목70(261218): 네이버·쿠팡 통합보기 체크박스를 이 줄 오른쪽 빈자리로 올림
-        cmx, cm0, mg1, mg2 = st.columns([1, 1, 1.5, 1.5])
+        cmx, cm0, mg1, mg2, mg3 = st.columns([1, 1, 1.2, 1.2, 1.2])   # 항목74: 무신사 칸 추가
         metric = cmx.radio("비교 기준", CATMIX_METRICS, horizontal=True, key="cm_metric")
         level = cm0.radio("카테고리 기준", CATMIX_CAT_LEVELS, horizontal=True, key="cm_level")
         # [수정7] 담당별 필터 추가 — 공통룰10(브랜드/연차/시즌) 4번째 필터, 빈칸=전체
@@ -3972,6 +4282,10 @@ def render_category_mix(df):
                            help="SD165 SD 네이버스토어 + SD174 SD N오늘배송 → '네이버합계' 한 매장으로 합쳐 봐요.")
         cpm = mg2.checkbox("쿠팡 통합보기 (쿠팡(그로스) + 쿠팡)", key="cm_cpmerge",
                            help="SD185 SD 쿠팡(그로스) + SD184 SD 쿠팡 → '쿠팡합계' 한 매장으로 합쳐 봐요.")
+        # 항목74(261220): 무신사 전년매장 통합(항목56과 같은 규칙) — 매장 합치기 3종 필수 규칙
+        mg3.markdown("<div style='height:44px'></div>", unsafe_allow_html=True)
+        msm = mg3.checkbox("무신사 전년매장 통합 (SD 무신사(웍스바이) → SD 무신사)", key="cm_msmerge",
+                           help=_musinsa_merge_help())
         run = st.form_submit_button("🔍 조회", type="primary")
     if _need_search("cm_go", run):
         return
@@ -3999,25 +4313,26 @@ def render_category_mix(df):
 
     # 항목68(261217): 네이버·쿠팡 통합보기 — 두 매장코드를 '네이버합계'/'쿠팡합계' 한 매장으로(매장명도 같게).
     #   담당자는 행 단위로 이미 붙어 있어 담당 필터는 그대로 맞고, 담당별 합계 행용 코드→담당자 맵엔 합친 이름을 추가.
-    _mg_groups = ([(NAVER_MERGE_CODES, NAVER_MERGE_NAME)] if nvm else []) + \
-                 ([(COUPANG_MERGE_CODES, COUPANG_MERGE_NAME)] if cpm else [])
+    # 항목74(261220): 무신사(옛 코드 → 올해 코드·올해 매장명) 추가 — 공통 정의 _store_merge_groups 사용
+    _mg_groups = _store_merge_groups(cpm, nvm, msm)
     if _mg_groups:
         _code = d["매장코드"].astype(str).str.strip()
         _new_code, _new_name = _code, d["매장명"].astype(str)
         _applied = []
-        for _codes, _nm in _mg_groups:
+        for _codes, _nc, _nm in _mg_groups:
             _hit = _code.isin(_codes)
             if _hit.any():
-                _new_code = _new_code.where(~_hit, _nm)
+                _new_code = _new_code.where(~_hit, _nc)
                 _new_name = _new_name.where(~_hit, _nm)
                 _applied.append(_nm)
-            _mg = next((_mgr_map.get(c) for c in _codes if _mgr_map.get(c)), None)
-            if _mg:
-                _mgr_map[_nm] = _mg
+            if not _mgr_map.get(_nc):
+                _mg = next((_mgr_map.get(c) for c in _codes if _mgr_map.get(c)), None)
+                if _mg:
+                    _mgr_map[_nc] = _mg
         d["매장코드"], d["매장명"] = _new_code, _new_name
         if _applied:
             st.caption("🔗 통합보기 적용 중: " + " · ".join(
-                f"{_nm} = {' + '.join(_c)}" for _c, _nm in _mg_groups if _nm in _applied)
+                f"{_nm} = {' + '.join(_c)}" for _c, _nc, _nm in _mg_groups if _nm in _applied)
                 + " (두 표 모두 한 매장으로 합쳐서 보여요)")
 
     base = d[(d["_판매일"] >= s) & (d["_판매일"] <= e)]
@@ -4951,7 +5266,7 @@ def _wk_range_txt(start, end):
 # 유통별 5개 분류 기준 (요약행 + 매장 드릴다운 공용 · 단일 소스)
 _CHANNEL_MASKS = {
     "통합몰":      lambda x: x["매장코드"].astype(str).str.strip().isin(["SD065"]),
-    "네이버스토어": lambda x: x["매장코드"].astype(str).str.strip().isin(["SD165", "SD174"]),
+    "네이버스토어": lambda x: x["매장코드"].astype(str).str.strip().isin(["SD165", "SD174", NAVER_MERGE_NAME]),
     "원래직입점":   lambda x: x["_채널스토리"].astype(str).str.contains("원래", na=False),
     "웹뜰이관":     lambda x: x["_채널스토리"].astype(str).str.contains("웹뜰", na=False),
     "웍스바이이관": lambda x: x["_채널스토리"].astype(str).str.contains("웍스", na=False),
@@ -6580,10 +6895,26 @@ def render_daily_trend(df):
     sels = fc3.multiselect("시즌별", _seasons, default=[], placeholder="전체", key="dl_fs")
     # 항목42: 유통별 · 매장별 (빈칸 = 전체)
     _has_code, _has_store = "매장코드" in d.columns, "_채널" in d.columns
+    # 항목74(261220): 매장 합치기 3종 — '매장별' 선택지에서 합친 매장을 한 이름으로 고를 수 있게
+    dl_cpm, dl_nvm, dl_msm = (False, False, False)
+    if _has_code and _has_store:
+        dl_cpm, dl_nvm, dl_msm = _store_merge_checkboxes(st.columns(3), "dl", "'매장별' 선택지")
+    _dl_name_map = {}   # 원래 매장명 → 합친 매장명
+    _dl_groups = _store_merge_groups(dl_cpm, dl_nvm, dl_msm) if (_has_code and _has_store) else []
+    if _dl_groups:
+        _pairs = d.groupby([d["매장코드"].astype(str).str.strip(), d["_채널"].astype(str)],
+                           observed=True).size().index
+        for _cd, _nm in _pairs:
+            for _codes, _nc, _nn in _dl_groups:
+                if _cd in _codes:
+                    _dl_name_map[_nm] = _nn
     _stores = []
     if _has_store:
         # 매장 선택지 = 매장명, 전체 기간 실판매금액 큰 순(유통별 세부 분석의 유통 채널 선택지와 같은 방식)
-        _rev = d.groupby(d["_채널"].astype(str), observed=True)["_매출액"].sum().sort_values(ascending=False)
+        _rev = d.groupby(d["_채널"].astype(str), observed=True)["_매출액"].sum()
+        if _dl_name_map:
+            _rev = _rev.groupby(_rev.index.map(lambda n: _dl_name_map.get(n, n))).sum()
+        _rev = _rev.sort_values(ascending=False)
         _stores = [c for c in _rev.index if c not in ("", "nan", "None")]
     # 데이터가 바뀌어 선택지에서 사라진 매장이 세션에 남아 있으면 미리 걸러낸다(위젯 오류 방지)
     _v = st.session_state.get("dl_fst")
@@ -6615,7 +6946,10 @@ def render_daily_trend(df):
     if sels:
         fd = fd[fd["시즌명"].isin(sels)]
     if selst:
-        fd = fd[fd["_채널"].astype(str).isin(selst)]
+        _fch = fd["_채널"].astype(str)
+        if _dl_name_map:   # 항목74: 합친 매장명을 고르면 원래 매장들 매출을 모두 포함
+            _fch = _fch.map(lambda n: _dl_name_map.get(n, n))
+        fd = fd[_fch.isin(selst)]
     if selu:
         # ⚠️ df(=d)는 st.cache_resource로 모든 세션이 공유하는 객체 → 컬럼을 직접 붙이지 않고,
         #    기간으로 잘라낸 사본(fd)에만 채널스토리를 붙인다(assign = 새 프레임).
@@ -7197,10 +7531,17 @@ def _ms_store_section(d, asof, cy, py, dmax, vat, note):
         sl["매장명"] = sl["매장명"].astype(str)
     sl["_판매일"] = sl["_판매일"].dt.normalize()
     slim = sl.groupby(keep + ["_판매일"], dropna=False, observed=True)["_매출액"].sum().reset_index()
+    # 항목74(261220): 매장 합치기 3종 — 매장코드·매장명을 바꾼 뒤 같은 키끼리 다시 합산
+    f1, f2, f3, f4 = st.columns([1, 1.3, 1.3, 1.3])
+    ms_cpm, ms_nvm, ms_msm = _store_merge_checkboxes((f2, f3, f4), "ms_store", "매장별 월간 표")
+    if ms_cpm or ms_nvm or ms_msm:
+        slim = _cb_merge_channels(slim, ms_cpm, ms_nvm, ms_msm)
+        slim = slim.groupby([c for c in keep + ["_판매일"] if c in slim.columns], dropna=False,
+                            observed=True)["_매출액"].sum().reset_index()
+        _store_merge_note(ms_cpm, ms_nvm, ms_msm)
     rows = _ms_store_rows(slim, cy)
     chans = [ch for ch in list(_CHANNEL_MASKS.keys()) + [_MS_STORE_ETC]
              if any(k[0] == ch for k, _ in rows)]
-    f1, _f2 = st.columns([1, 2])
     pick = f1.selectbox("유통 선택", ["전체"] + chans, key="ms_store_ch")
     if pick != "전체":
         rows = [r for r in rows if r[0][0] == pick]
@@ -13258,6 +13599,7 @@ def render_own_vs_ext(df):
 
 
 def main():
+    _pt = {"t0": time.perf_counter()}   # 261220 속도진단: 구간별 시각 기록
     st.set_page_config(page_title="온라인팀 미니 ERP", page_icon="📊", layout="wide")
     # 전역 여백 축소 + Apple 스타일 테마(2026-08-05) — 배경/폰트/버튼/사이드바 메뉴
     st.markdown(_APPLE_CSS, unsafe_allow_html=True)
@@ -13465,7 +13807,18 @@ def main():
             with st.expander("👤 사용자 관리 (계정 추가·권한·비활성)"):
                 render_user_admin()
 
+            st.divider()
+            st.toggle("⏱️ 속도 진단 리포트 보기", key="perf_view",
+                      help="켜면 본문에 메뉴별 로딩 시간 통계가 나와요(관리자 전용). 끄면 원래 메뉴로 돌아가요.")
+
+    _pt["pre"] = time.perf_counter()
+    _n_load0 = _PERF_STATE["load_count"]
     df = load_db()
+    _pt["load"] = time.perf_counter()
+    _miss = _PERF_STATE["load_count"] != _n_load0
+    if is_admin and st.session_state.get("perf_view"):
+        render_perf_report(df)
+        return
     # 타이틀 아래 최종 업데이트 일자 (매출 로우데이터의 마지막 판매일자 = 데이터가 채워진 마지막 날)
     if not df.empty and "_판매일" in df.columns and df["_판매일"].notna().any():
         _last = df["_판매일"].max()
@@ -13490,6 +13843,15 @@ def main():
         store_merge_note(_applied47)
 
     # 사이드바에서 고른 메뉴 '1개만' 실행 (탭 방식은 8개가 매번 전부 계산돼 느렸다)
+    try:
+        _render_menu(menu, df)
+    finally:
+        perf_log(menu, _pt, _miss)   # 261220 속도진단 기록(st.rerun 등으로 중간에 끝나도 기록)
+    gc.collect()   # 260922: rerun마다 남는 임시 프레임(d, disp 등) 즉시 회수 — 메모리 피크 억제
+
+
+def _render_menu(menu, df):
+    """261220: 메뉴 분기를 함수로 분리(속도진단 계측용 — 분기 내용은 기존과 동일)."""
     if menu == MENU_DASH:
         render_dashboard(df)
     elif menu == MENU_WEEK:
@@ -13522,7 +13884,6 @@ def main():
         render_own_vs_ext(df)
     else:
         render_dashboard(df)
-    gc.collect()   # 260922: rerun마다 남는 임시 프레임(d, disp 등) 즉시 회수 — 메모리 피크 억제
 
 
 if __name__ == "__main__":
