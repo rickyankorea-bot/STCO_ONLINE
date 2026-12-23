@@ -1239,7 +1239,8 @@ MENU_PRICE = "💰 최저가 관리"   # 260820 신설 — 외부몰 최저가 �
 MENU_ADSIM = "🧮 자사몰 광고비 시뮬레이션"   # 항목39(261011) 신설 — 궁금한 것 4번째(매출 DB와 무관한 계산기)
 MENU_OVX = "⚖️ 자사몰 VS 외부몰 판매"   # 항목66(261217) 신설 — 궁금한 것 5번째(채널별 수수료 반영 순이익 비교)
 MENU_WORK = "🗂️ 업무·프로젝트"   # 261223 신설 — 팀 워크웨어(내 업무·프로젝트). 매출 DB와 무관
-MENUS = [MENU_DASH, MENU_WORK, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
+MENU_PNL = "💹 손익·BEP 시뮬레이터"   # 261223 신설 — 손익계산서 + BEP 예측. 매출 DB와 무관(별도 스냅샷)
+MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
          MENU_INV, MENU_TRND, MENU_RTN, MENU_SET, MENU_PRICE, MENU_ADSIM, MENU_OVX]
 
 # 사이드바 메뉴 3개 카테고리 구분 (2026-08-20, 중태님 확정 이미지 기준)
@@ -1247,7 +1248,7 @@ MENUS = [MENU_DASH, MENU_WORK, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_
 #   그룹별 radio 1개씩 두고, 선택은 세션 "nav_menu" 한 곳에만 보관(디스패치 로직은 기존 그대로).
 MENU_GROUPS = [
     (None,        [MENU_DASH]),
-    ("일하기",     [MENU_WORK]),
+    ("개발중",     [MENU_WORK, MENU_PNL]),
     ("Analysis",  [MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY]),
     ("노가다 금지", [MENU_INV, MENU_PRICE]),
     ("궁금한 것",  [MENU_TRND, MENU_RTN, MENU_SET, MENU_ADSIM, MENU_OVX]),
@@ -14691,6 +14692,319 @@ post('streamlit:componentReady', { apiVersion: 1 });
 """
 
 
+# ==============================================================================
+# SECTION X. 💹 손익·BEP 시뮬레이터 — 261223 신설 · 1단계(틀)
+#   위: 손익계산서(당월·누계·월별, 전년·목표 대비, 매출 대비 비중) / 아래: BEP 시뮬레이터(27년 예측)
+#   · 저장소가 공개 상태라 손익 숫자는 코드에 적지 않는다. 관리자가 화면에서 올린 데이터 파일(JSON)을
+#     pnl_snapshot 테이블에 저장해 두고 거기서만 읽는다. 여기에 금액·비율을 직접 쓰지 말 것.
+#   · 열람 = 로그인한 팀원 전원, 인건비는 총액 한 줄만 (중태님 확정 2026-12-23)
+#     데이터 올리기와 인건비 세부 자료 = 팀장만. 세부 자료를 넣게 되면 _pnl_is_lead()를 통과한 경우에만
+#     DB에서 읽고, 팀원 화면(_PNL_HTML)으로는 총액만 내려보낼 것.
+#   · 매출 데이터(load_db)를 부르기 전에 실행되므로 매출 로딩을 기다리지 않는다.
+# ==============================================================================
+_PNL_KEYS = ("rev", "cogs", "prov", "fee", "promo", "coup", "logi", "ad", "shoot", "samp", "ship",
+             "comm", "sub", "labor", "exp")
+
+
+@st.cache_resource(show_spinner=False)
+def _pnl_ensure_table():
+    eng = get_engine()
+    with eng.begin() as conn:
+        conn.exec_driver_sql('CREATE TABLE IF NOT EXISTS "pnl_snapshot" '
+                             '("k" TEXT PRIMARY KEY, "v" TEXT, "who" TEXT, "updated_at" TEXT)')
+        if eng.dialect.name == "postgresql":
+            conn.exec_driver_sql('ALTER TABLE "pnl_snapshot" ENABLE ROW LEVEL SECURITY')
+    return True
+
+
+def _pnl_get(k):
+    with get_engine().connect() as conn:
+        r = conn.execute(text('SELECT "v","who","updated_at" FROM "pnl_snapshot" WHERE "k"=:k'), {"k": k}).fetchone()
+    return dict(r._mapping) if r else None
+
+
+def _pnl_put(k, v):
+    with get_engine().begin() as conn:
+        conn.execute(text('INSERT INTO "pnl_snapshot" ("k","v","who","updated_at") VALUES (:k,:v,:w,:t) '
+                          'ON CONFLICT ("k") DO UPDATE SET "v"=excluded."v","who"=excluded."who",'
+                          '"updated_at"=excluded."updated_at"'),
+                     {"k": k, "v": v, "w": st.session_state.get("auth_user", ""), "t": now_kst().strftime(_TS_FMT)})
+
+
+def _pnl_clean(raw):
+    """올린 데이터 파일을 검사해 필요한 값만 숫자로 바꿔 돌려준다. 형식이 다르면 ValueError."""
+    def num(v):
+        x = float(v)
+        if isinstance(v, bool) or not math.isfinite(x):
+            raise ValueError("숫자가 아닌 값")
+        return x
+
+    def year(rows):
+        if len(rows) != 12:
+            raise ValueError("12개월이 아님")
+        return [{k: num(r[k]) for k in _PNL_KEYS} for r in rows]
+
+    try:
+        out = {"a25": year(raw["a25"]), "p26": year(raw["p26"]), "pr25": [num(v) for v in raw["pr25"]],
+               "s26": [{k: num(r[k]) for k in ("rev", "pr", "own", "ownpr")} for r in raw["s26"]],
+               "own25": {k: num(raw["own25"][k]) for k in ("share", "pr")},
+               "sliders": [[str(s[0])] + [num(v) for v in s[1:4]] for s in raw["sliders"]],
+               "notes": [str(n)[:500] for n in raw["notes"]][:30], "lastDay": int(raw["lastDay"]),
+               **{k: num(raw[k]) for k in ("pace", "K", "alloc", "ownFee")}}
+    except (KeyError, TypeError, IndexError, AttributeError) as ex:
+        raise ValueError("빠진 항목이 있음") from ex
+    if len(out["pr25"]) != 12 or len(out["s26"]) != 12:
+        raise ValueError("12개월이 아님")
+    if [s[0] for s in out["sliders"]] != ["rev", "prO", "prE", "own", "ext", "ad", "logi", "prov", "fix"]:
+        raise ValueError("조절 항목이 다름")
+    return out
+
+
+def _pnl_is_lead():
+    """팀장 계정인지. 화면 세션값이 아니라 DB 계정 정보(관리자 권한 + 명단의 직위)로 매번 다시 확인한다."""
+    u = get_user(st.session_state.get("auth_user", ""))
+    if not u or u["role"] != "admin" or str(u["active"]).upper() == "N":
+        return False
+    name = str(u["display_name"] or u["username"])
+    return any(k in name and title == "팀장" for k, (_, title) in _WW_ROSTER.items())
+
+
+def _pnl_upload(cur):
+    import json
+    with st.expander("⚙️ 손익 데이터 올리기 (팀장 전용)", expanded=cur is None):
+        if cur:
+            st.caption(f"지금 데이터: {cur['updated_at']} · {cur['who']} 올림")
+        up = st.file_uploader("손익 데이터 파일 (JSON)", type=["json"], key="pnl_up")
+        if up is not None and st.button("이 파일로 바꾸기", type="primary", key="pnl_save"):
+            try:
+                if up.size > 300_000:
+                    raise ValueError("파일이 너무 큼")
+                _pnl_put("data", json.dumps(_pnl_clean(json.loads(up.getvalue().decode("utf-8-sig"))),
+                                            ensure_ascii=False))
+            except ValueError as ex:
+                st.error(f"손익 데이터 파일이 맞는지 확인해 주세요. ({ex})")
+            else:
+                cur = _pnl_get("data")
+                st.success("손익 데이터를 저장했어요.")
+    return cur
+
+
+def render_pnl_sim():
+    """💹 손익·BEP 시뮬레이터 메뉴."""
+    import json
+    try:
+        _pnl_ensure_table()
+        cur = _pnl_get("data")
+        lead = _pnl_is_lead()
+        if lead:
+            cur = _pnl_upload(cur)
+    except Exception as ex:
+        st.error("손익 화면을 불러오지 못했어요. 새로고침해도 같으면 아래 내용을 관리자에게 전달해 주세요.")
+        st.caption(type(ex).__name__)
+        return
+    if cur is None:
+        st.info("손익 데이터 파일을 올리면 화면이 나타나요." if lead else "아직 준비 중인 메뉴예요. 곧 여기에서 볼 수 있어요.")
+        return
+    data = json.loads(cur["v"])
+    components.html(_PNL_HTML.replace("/*DATA*/", json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")),
+                    height=900, scrolling=True)
+
+
+_PNL_HTML = r"""<!DOCTYPE html>
+<html lang="ko" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>온라인 손익·BEP 시뮬레이터</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111214);--ink:light-dark(#111,#f1f1ef);--sub:light-dark(#5c5f66,#a5a8ae);--line:light-dark(#dcdee2,#33363b);--soft:light-dark(#f3f4f6,#1b1d20);--up:light-dark(#1f6fd0,#5aa5f5);--down:light-dark(#d4312f,#f17676);--upf:light-dark(#257de0,#338ced);--downf:light-dark(#ec4647,#eb6263);--prev:light-dark(#a9adb5,#6d7178);--est:light-dark(#8a5a00,#e5b45a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Pretendard Variable",Pretendard,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;font-variant-numeric:tabular-nums;overflow-x:clip;word-break:keep-all}
+.band{padding:clamp(28px,4vw,56px) max(4vw,16px)}.in{max-width:1240px;margin:auto}
+h1{font-size:clamp(28px,4.2vw,44px);line-height:1.15;margin:0 0 10px;font-weight:800;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:clamp(23px,2.8vw,32px);line-height:1.2;margin:0 0 6px;font-weight:800;letter-spacing:-.015em}
+h3{font-size:18px;margin:0 0 4px;font-weight:700}
+p{margin:0 0 12px;max-width:68ch}.s{color:var(--sub);font-size:14px}
+.pos{color:var(--up)}.neg{color:var(--down)}
+.kpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:3px solid var(--ink);margin-top:24px}
+.kpi div{padding:14px 14px 4px 0}.kpi b{display:block;font-size:clamp(24px,3vw,36px);line-height:1.15;font-weight:800;letter-spacing:-.02em}.kpi span{font-size:14px;color:var(--sub);display:block}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:16px 0}
+.seg{display:flex;overflow-x:auto;border:1px solid var(--ink);border-radius:4px;max-width:100%}
+button{font:600 15px/1 inherit;font-family:inherit;color:var(--ink);background:none;border:1px solid var(--ink);border-radius:4px;min-height:44px;padding:0 14px;cursor:pointer;white-space:nowrap}
+.seg button{border:0;border-radius:0;border-right:1px solid var(--line);flex:none;min-width:44px;padding:0 11px}.seg button:last-child{border:0}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+:focus-visible{outline:3px solid var(--upf);outline-offset:2px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{padding:7px 10px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--line);font-weight:400}
+thead th{color:var(--sub);font-size:13px;border-bottom:1px solid var(--ink)}thead tr.g th{color:var(--ink);font-weight:700;border-bottom:0;text-align:center;font-size:14px}
+th:first-child{text-align:left;position:sticky;left:0;background:var(--bg);z-index:1}
+tr.m th:first-child,tr.m td{font-weight:700}tr.c th:first-child{padding-left:24px;color:var(--sub)}
+tr.t th,tr.t td{background:var(--soft);font-weight:800;border-top:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+td.now{background:var(--soft)}td small{display:block;font-size:13px;font-weight:500}.pc{font-weight:700;color:var(--ink)}td.pc{padding-left:0}small.pc{font-weight:700}#pl .gl{border-left:1px solid var(--prev)}#pl th,#pl td{padding-inline:8px}#pl td.pc{padding-left:0}#pl tr.c th:first-child{padding-left:22px}
+.e{font-size:13px;color:var(--est);font-weight:600}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px}
+.br{display:grid;grid-template-columns:8.6em minmax(0,1fr) 4.6em;gap:10px;align-items:center;padding:5px 0;font-size:15px}
+.br>i{position:relative;height:20px;display:block;background:linear-gradient(var(--line),var(--line)) var(--z,0) 0/1px 100% no-repeat}.br>i u{position:absolute;top:2px;bottom:2px;border-radius:3px;min-width:2px}
+.br b{text-align:right}.br.tt{font-weight:800;border-top:1px solid var(--ink)}
+svg{display:block;width:100%;overflow:visible}svg text{font:13px "Pretendard Variable",Pretendard,sans-serif;fill:var(--sub)}
+.key{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;color:var(--sub);margin:6px 0}.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.dark{background:var(--soft)}.dark th:first-child{background:var(--soft)}
+.res{position:sticky;top:0;z-index:5;background:var(--ink);color:var(--bg);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:18px 0 26px;border-radius:4px}
+.res div{padding:12px 16px}.res span{font-size:13px;opacity:.8;display:block}.res b{font-size:clamp(20px,2.7vw,32px);line-height:1.2;font-weight:800;letter-spacing:-.02em;display:block}
+.sim{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:44px}
+.sl{padding:9px 0 11px;border-bottom:1px solid var(--line)}.sl label{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-weight:600}.sl output{font-size:20px;font-weight:800;white-space:nowrap}.sl .s{display:flex;justify-content:space-between;font-size:13px}
+input[type=range]{width:100%;height:34px;margin:0;accent-color:var(--upf);cursor:grab}
+input[type=number]{font:700 16px inherit;font-family:inherit;width:6em;height:44px;padding:0 10px;border:1px solid var(--ink);border-radius:4px;background:var(--bg);color:var(--ink);text-align:right}
+.ck{display:inline-flex;align-items:center;gap:8px;min-height:44px;font-size:15px;cursor:pointer}.ck input{width:20px;height:20px;accent-color:var(--upf)}
+.lv{display:grid;grid-template-columns:10.5em minmax(0,1fr) 4.4em 9.5em;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);font-size:15px}.lv i{height:18px;border-radius:0 4px 4px 0;background:var(--upf);display:block;min-width:2px}.lv i.n{background:var(--downf)}.lv b,.lv em{text-align:right;font-style:normal}.lv.h{color:var(--sub);font-size:13px}
+.ue{display:flex;height:46px;gap:2px;margin:6px 0 2px}.ue span{display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;overflow:hidden;white-space:nowrap;border-radius:3px;background:var(--line);color:var(--ink)}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);padding:7px 10px;border-radius:4px;font-size:14px;line-height:1.4;z-index:9;display:none;white-space:pre}
+li{margin:0 0 7px;max-width:80ch}ul{padding-left:20px;margin:8px 0}
+.slot{border:1.5px dashed var(--prev);border-radius:4px;padding:16px 18px}
+section{margin-top:44px}
+@media(max-width:820px){.two,.sim{grid-template-columns:minmax(0,1fr);gap:30px}.kpi,.res{grid-template-columns:repeat(2,minmax(0,1fr))}.res div{padding:8px 12px}.lv{grid-template-columns:8.6em minmax(0,1fr) 4em}.lv em{grid-column:1/-1;text-align:left;color:var(--sub);font-size:14px;margin-top:-6px}.lv.h{display:none}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 7px}.br{grid-template-columns:7.4em minmax(0,1fr) 3.8em;font-size:14px}}
+</style></head><body>
+<div class="band"><div class="in">
+<h1 id="hl"></h1>
+<p id="hs"></p>
+<div class="kpi" id="kpi"></div>
+
+<section><div class="bar"><h2 style="margin:0;flex:1 1 220px">손익계산서</h2><div class="seg" id="vw"><button data-v="s">당월·누계</button><button data-v="m">월별 펼치기</button></div><label class="ck"><input type="checkbox" id="det" checked>세부 계정 보기</label></div>
+<div class="seg" id="mon" aria-label="기준월"></div>
+<p class="s" id="ptx" style="margin-top:12px"></p>
+<div class="scroll" id="pl" tabindex="0" aria-label="손익계산서 표"></div></section>
+
+<section class="two"><div><h3>이익이 왜 달라졌나</h3><p class="s" id="brt"></p><div class="seg" id="bv" style="width:max-content"><button data-v="a">전년 대비</button><button data-v="p">목표 대비</button></div><div id="brg" style="margin-top:12px"></div></div>
+<div><h3>월별 사업 직접이익</h3><p class="s">단위 백만원. 26년은 추정 비용 기준이에요.</p><div class="key"><span><i style="background:var(--prev)"></i>25년 실적</span><span><i style="background:var(--upf)"></i><i style="background:var(--downf);margin-left:-4px"></i>26년 이익·손실</span></div><svg id="mc" height="300" role="img" aria-label="월별 사업 직접이익 25년과 26년 비교"></svg></div></section>
+</div></div>
+
+<div class="band dark"><div class="in">
+<h2>BEP 시뮬레이터: 27년 손익 미리 보기</h2>
+<p>26년 구조에서 출발해요. 버튼을 드래그하면 아래 결과가 바로 바뀌어요.</p>
+<div class="bar" id="ps"><button data-p="e26">26년 추정 구조</button><button data-p="p26">26년 목표 구조</button><button data-p="a25">25년 실적 구조</button><label class="ck"><input type="checkbox" id="alloc">본사 배부비 <span id="al"></span> 포함</label><label class="ck"><input type="checkbox" id="pfix">충당금을 고정비로 보기</label></div>
+<div class="res" id="res" aria-live="polite"></div>
+<div class="sim"><div id="sls"></div>
+<div><h3>손익분기점</h3><p class="s">파란 선(공헌이익)이 고정비 선을 넘는 지점부터 흑자예요.</p><svg id="bc" height="290" role="img" aria-label="매출에 따른 공헌이익과 고정비"></svg>
+<h3 style="margin-top:28px">27년 월별 예상 직접이익</h3><div class="key"><span><i style="background:var(--prev)"></i>26년 추정</span><span><i style="background:var(--upf)"></i><i style="background:var(--downf);margin-left:-4px"></i>27년 예상 이익·손실</span></div><svg id="fc" height="230" role="img" aria-label="27년 월별 예상 직접이익"></svg><p class="s" id="fct" style="margin-top:8px"></p>
+<div class="bar"><label for="goal"><b>목표 직접이익</b></label><span><input type="number" id="goal" value="3" step="0.5"> 억원</span><span id="gt"></span></div></div></div>
+
+<section><h3>무엇부터 손대야 할까</h3><p class="s">지금 조정한 상태에서 항목 하나만 바꿨을 때 연간 이익이 얼마나 움직이는지, 그 항목 하나로 흑자를 만들려면 어디까지 가야 하는지예요.</p><div id="lev"></div></section>
+
+<section class="two"><div><h3>10,000원 팔면 얼마 남을까</h3><p class="s">고정비를 빼기 전, 채널별로 남는 돈이에요. 위 슬라이더와 함께 움직여요.</p><div id="ue"></div></div>
+<div><h3>시나리오 비교</h3><p class="s">마음에 드는 조합은 저장해 두고 나란히 보세요. 이 브라우저에만 저장돼요.</p><div class="scroll"><table id="sc"></table></div><div class="bar"><button id="sv">지금 조합 저장</button><button id="cl">저장 지우기</button></div></div></section>
+</div></div>
+
+<div class="band"><div class="in">
+<h2>비용 자료 연결</h2><p>자료가 들어오면 추정값이 실제 값으로 바뀌어요. 업로드 방식은 다음 주에 받을 파일 양식에 맞춰 정해요.</p>
+<div class="two" style="gap:20px"><div class="slot"><h3>전사 ERP 계정별 비용</h3><p class="s">경비, 광고선전비, 촬영비, 물류비, 수수료, 부자재, 판매촉진비. 인건비 자료는 팀장만 보고 올리며, 화면에는 총액만 나와요.</p><b>자료 대기 중</b></div><div class="slot"><h3>외부 유통 채널별 수수료</h3><p class="s">무신사, 네이버, 쿠팡, 댄블, LF몰 등 채널별 판매수수료와 본사 부담 쿠폰</p><b>자료 대기 중</b></div></div>
+<h3 style="margin-top:32px">숫자를 이렇게 만들었어요</h3>
+<ul id="nt"></ul></div></div>
+<div id="tip"></div>
+<script id="d" type="application/json">/*DATA*/</script>
+<script>
+{
+const D=JSON.parse(document.getElementById('d').textContent),$=i=>document.getElementById(i),M=1e6,sum=(a,f)=>a.reduce((s,x)=>s+f(x),0);
+const COST=['cogs','prov','fee','promo','coup','logi','ad','shoot','samp','ship','comm','sub','labor','exp'];
+const E=D.s26.map((s,i)=>{const p=D.p26[i],rev=s.rev*(i==11?D.pace:1),d={...p,rev,cogs:rev/s.pr*D.K};for(const k of['fee','promo','logi','sub'])d[k]=p[k]/p.rev*rev;return d});
+const tagOf={a:D.a25.map((d,i)=>d.rev/D.pr25[i]),e:E.map((d,i)=>d.rev/D.s26[i].pr)};
+const agg=(L,a,b,t)=>{const o={rev:sum(L.slice(a,b),d=>d.rev)};for(const k of COST)o[k]=sum(L.slice(a,b),d=>d[k]);if(t)o.tag=sum(t.slice(a,b),x=>x);return o};
+const cost=d=>sum(COST,k=>d[k]),prof=d=>d.rev-cost(d);
+const f0=x=>Math.round(x).toLocaleString('ko-KR').replace(/^-0$/,'0'),mm=x=>f0(x/M),sg=x=>(x>0?'+':'')+x,ok=x=>(x/1e8).toFixed(1)+'억',cls=x=>x<0?'neg':'pos';
+const ROWS=[['매출액',d=>d.rev,'m'],['판가율',d=>d.tag?d.rev/d.tag*100:null,'r'],['매출원가',d=>d.cogs+d.prov,'m'],['제품매출원가',d=>d.cogs,'c'],['충당금',d=>d.prov,'c'],['유통비',d=>d.fee+d.promo+d.coup,'m'],['유통판매수수료',d=>d.fee,'c'],['판촉비·쿠폰',d=>d.promo+d.coup,'c'],['직접비1',d=>d.logi+d.ad+d.shoot+d.samp+d.ship+d.comm+d.sub,'m'],['물류비',d=>d.logi,'c'],['광고선전비',d=>d.ad,'c'],['촬영비',d=>d.shoot,'c'],['지급수수료',d=>d.comm,'c'],['부자재·샘플·운반',d=>d.sub+d.samp+d.ship,'c'],['직접비2',d=>d.labor+d.exp,'m'],['인건비',d=>d.labor,'c'],['경비',d=>d.exp,'c'],['사업 직접이익',prof,'t'],['직접이익률',d=>prof(d)/d.rev*100,'r']];
+const EST=new Set(ROWS.map(r=>r[0]).filter(n=>n!='매출액'&&n!='판가율'));
+let mo=11,view='s',bv='a',st,cur='e26',saved=[];
+const val=(r,x)=>x==null||!isFinite(x)?'–':r[2]=='r'?x.toFixed(1)+'%':mm(x);
+const dl=(r,a,b)=>{ // b 대비 a
+ if(a==null||b==null||!isFinite(a)||!isFinite(b))return'–';
+ if(r[2]=='r')return`<span class="${cls(a-b)}">${sg((a-b).toFixed(1))}%p</span>`;
+ if(r[2]=='t')return`<span class="${cls(a-b)}">${sg(mm(a-b))}</span>`;
+ if(Math.abs(b)<1)return'–';const p=(a/b-1)*100,good=r[0]=='매출액'?p:-p;return`<span class="${Math.abs(p)<.05?'':cls(good)}">${sg(p.toFixed(1))}%</span>`};
+const sh=(r,d)=>r[2]=='r'?'':(r[1](d)/d.rev*100).toFixed(1)+'%',pc=(r,d,n)=>`<td class="pc${n?' now':''}">${sh(r,d)}</td>`,sm=(r,d)=>r[2]=='r'?'':`<small class="pc">${sh(r,d)}</small>`;
+function pl(){
+ const rows=ROWS.filter(r=>$('det').checked||r[2]!='c'),A=i=>agg(D.a25,i,i+1,tagOf.a),N=i=>agg(E,i,i+1,tagOf.e),ya=agg(D.a25,0,mo,tagOf.a),yn=agg(E,0,mo,tagOf.e),yp=agg(D.p26,0,mo);
+ const nm=r=>`<th scope="row">${r[0]}${EST.has(r[0])?' <span class="e">추정</span>':''}</th>`,dec=mo==12?'예상':'';
+ let h;
+ if(view=='s'){const a=A(mo-1),n=N(mo-1);
+  h=`<table><thead><tr class="g"><th></th><th colspan="5">${mo}월 ${dec}</th><th colspan="8" class="gl">1~${mo}월 누계</th></tr><tr><th>백만원, 부가세 제외</th><th>25년</th><th>비중</th><th>26년</th><th>비중</th><th>전년비</th><th class="gl">25년</th><th>비중</th><th>26년</th><th>비중</th><th>전년비</th><th>26년 목표</th><th>비중</th><th>목표비</th></tr></thead><tbody>`+rows.map(r=>{const v=r[1];return`<tr class="${r[2]}">${nm(r)}<td>${val(r,v(a))}</td>${pc(r,a)}<td class="now">${val(r,v(n))}</td>${pc(r,n,1)}<td>${dl(r,v(n),v(a))}</td><td class="gl">${val(r,v(ya))}</td>${pc(r,ya)}<td class="now">${val(r,v(yn))}</td>${pc(r,yn,1)}<td>${dl(r,v(yn),v(ya))}</td><td>${val(r,v(yp))}</td>${pc(r,yp)}<td>${dl(r,v(yn),v(yp))}</td></tr>`}).join('')}
+ else h=`<table><thead><tr><th>금액<br>매출 대비 비중<br>전년비</th><th>25년 1~${mo}월</th><th>26년 1~${mo}월</th>${E.map((_,i)=>`<th>${i+1}월${i==11?' 예상':''}</th>`).join('')}</tr></thead><tbody>`+rows.map(r=>{const v=r[1];return`<tr class="${r[2]}">${nm(r)}<td>${val(r,v(ya))}${sm(r,ya)}</td><td class="now">${val(r,v(yn))}${sm(r,yn)}<small>${dl(r,v(yn),v(ya))}</small></td>${E.map((_,i)=>`<td>${val(r,v(N(i)))}${sm(r,N(i))}<small>${dl(r,v(N(i)),v(A(i)))}</small></td>`).join('')}</tr>`}).join('');
+ $('pl').innerHTML=h+'</tbody></table>';
+ $('ptx').textContent=(mo==12?'12월은 '+D.lastDay+'일까지 실매출을 월말까지 늘린 예상치예요. ':'')+'비중은 그 기간 매출을 100%로 놓은 값이에요. 26년 매출과 판가율은 ERP 실적, "추정" 항목은 비용 자료가 들어오기 전 임시 계산이에요. 비용은 줄면 파랑, 늘면 빨강이에요.';
+ for(const b of $('mon').children)b.setAttribute('aria-pressed',+b.dataset.m==mo);for(const b of $('vw').children)b.setAttribute('aria-pressed',b.dataset.v==view);
+ const pn=prof(yn),pa=prof(ya),pp=prof(yp),g=(yn.rev/ya.rev-1)*100;
+ $('hl').textContent=`1~${mo}월 매출은 전년보다 ${Math.abs(g).toFixed(0)}% ${g<0?'줄었고':'늘었고'}, 직접이익은 ${ok(Math.abs(pn))} ${pn<0?'적자':'흑자'}로 추정돼요`;
+ const pr1=yn.rev/yn.tag*100,pr0=ya.rev/ya.tag*100;
+ $('hs').innerHTML=`판가율이 ${pr0.toFixed(1)}%에서 ${pr1.toFixed(1)}%로 ${pr1<pr0?'내려가':'올라가'} 원가 부담이 ${pr1<pr0?'커졌어요':'줄었어요'}. <span class="e">매출은 ERP 실적이고 비용은 아직 추정이라, 실제 비용이 들어오면 이익은 달라져요.</span>`;
+ $('kpi').innerHTML=[['누계 매출',ok(yn.rev),`전년비 ${sg(g.toFixed(1))}%`,0],['목표 달성률',(yn.rev/yp.rev*100).toFixed(0)+'%',`목표 ${ok(yp.rev)}`,0],['누계 직접이익(추정)',ok(pn),`전년 ${ok(pa)}, 목표 ${ok(pp)}`,pn],['연말 마감 예상(추정)',ok(prof(agg(E,0,12))),`매출 ${ok(agg(E,0,12).rev)}`,prof(agg(E,0,12))]].map(k=>`<div><span>${k[0]}</span><b class="${k[3]<0?'neg':''}">${k[1]}</b><span>${k[2]}</span></div>`).join('');
+ bridge(ya,yn,yp)}
+function bridge(ya,n,yp){
+ const b=bv=='a'?ya:yp,f=d=>d.fee+d.promo+d.coup,r=(d,x)=>x/d.rev,ot=d=>d.comm+d.sub+d.samp+d.ship;
+ const it=[['매출 규모',(n.rev-b.rev)*(1-r(b,b.cogs)-r(b,f(b))-r(b,b.logi))],['제품원가율',-(r(n,n.cogs)-r(b,b.cogs))*n.rev],['유통 수수료율',-(r(n,f(n))-r(b,f(b)))*n.rev],['물류비율',-(r(n,n.logi)-r(b,b.logi))*n.rev],['충당금',b.prov-n.prov],['광고·촬영비',b.ad+b.shoot-n.ad-n.shoot],['인건비·경비',b.labor+b.exp-n.labor-n.exp],['수수료·부자재 외',ot(b)-ot(n)]];
+ let c=prof(b),lo=Math.min(0,c),hi=Math.max(0,c);const rs=[[bv=='a'?'25년 이익':'목표 이익',0,c,c,1]];for(const[t,v]of it){rs.push([t,c,c+v,v]);c+=v;lo=Math.min(lo,c);hi=Math.max(hi,c)}rs.push(['26년 추정',0,c,c,1]);
+ const X=v=>(v-lo)/(hi-lo)*100,w=it.slice().sort((x,y)=>x[1]-y[1])[0],g=it.slice().sort((x,y)=>y[1]-x[1])[0];
+ $('brg').innerHTML=rs.map(([t,a,z,v,k])=>`<div class="br ${k?'tt':''}"><span>${t}</span><i style="--z:${X(0)}%"><u style="left:${X(Math.min(a,z))}%;width:${Math.abs(X(z)-X(a))}%;background:var(${k?'--ink':v<0?'--downf':'--upf'})"></u></i><b class="${k?'':cls(v)}">${k?mm(v):sg(mm(v))}</b></div>`).join('');
+ $('brt').textContent=`1~${mo}월 누계, 백만원. 비용이 추정이라 방향만 참고해 주세요. 가장 크게 깎은 건 ${w[0]}(${mm(w[1])}), 가장 크게 보탠 건 ${g[0]}(${sg(mm(g[1]))})이에요.`;
+ for(const x of $('bv').children)x.setAttribute('aria-pressed',x.dataset.v==bv)}
+const tip=$('tip');function tt(e,t){tip.textContent=t;tip.style.display='block';const w=tip.offsetWidth;tip.style.left=Math.min(innerWidth-w-8,Math.max(8,e.clientX+14))+'px';tip.style.top=Math.max(8,e.clientY-60)+'px'}
+function bars(id,a,b,n1,n2){const s=$(id),W=s.clientWidth,H=+s.getAttribute('height'),all=[...a,...b,0],hi=Math.max(...all)/M,lo=Math.min(...all)/M,st=[20,50,100,200,500,1000,2000].find(q=>(hi-lo)/q<=5)||5000,T=Math.ceil(hi/st)*st,B=Math.floor(lo/st)*st,L=44,Y=v=>8+(T-v)/(T-B)*(H-34),cw=(W-L)/12,bw=Math.min(16,cw*.36);let h='';
+ for(let v=B;v<=T;v+=st)h+=`<line x1="${L}" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(${v?'--line':'--ink'})"/><text x="${L-6}" y="${Y(v)+4}" text-anchor="end">${v}</text>`;
+ const R=(x,v,c)=>{const y=Y(v),z=Y(0),q=Math.min(4,Math.abs(y-z)),u=v<0?1:-1;return`<path d="M${x} ${z}V${y-u*q}q0 ${u*q} ${q} ${u*q}h${Math.max(0,bw-2*q)}q${q} 0 ${q} ${-u*q}V${z}Z" fill="var(${c})"/>`};
+ for(let i=0;i<12;i++){const x=L+cw*i+cw/2;h+=R(x-bw-1,a[i]/M,'--prev')+R(x+1,b[i]/M,b[i]<0?'--downf':'--upf')+`<text x="${x}" y="${H-4}" text-anchor="middle">${i+1}${W>520?'월':''}</text><rect data-t="${i+1}월\n${n1} ${mm(a[i])}\n${n2} ${mm(b[i])}" x="${x-cw/2}" y="0" width="${cw}" height="${H}" fill="transparent"/>`}
+ s.innerHTML=h;s.onpointermove=e=>{const t=e.target.dataset.t;t?tt(e,t):0};s.onpointerleave=()=>tip.style.display='none'}
+// ---- 시뮬레이터
+const FX=d=>d.shoot+d.samp+d.ship+d.comm+d.labor+d.exp,OWNF=D.ownFee,ea=agg(E,0,12,tagOf.e),aa=agg(D.a25,0,12,tagOf.a),pa=agg(D.p26,0,12);
+const ownRev=E.map((d,i)=>d.rev*D.s26[i].own),oS=sum(ownRev,x=>x)/ea.rev,oP=sum(ownRev,x=>x)/sum(ownRev.map((x,i)=>x/D.s26[i].ownpr),x=>x);
+const mk=(d,own,prO)=>{const cr=d.cogs/d.rev;return{rev:d.rev,prO,prE:(1-own)*D.K/(cr-own*D.K/prO),own,ext:((d.fee+d.promo+d.coup)/d.rev-own*OWNF)/(1-own),ad:d.ad/d.rev/own,logi:d.logi/d.rev,prov:d.prov/d.rev,sub:d.sub/d.rev,fix:FX(d)}};
+const P={e26:mk(ea,oS,oP),a25:mk(aa,D.own25.share,D.own25.pr)};
+{const k=pa.rev?D.K/(pa.cogs/pa.rev):0,q=D.own25.pr/(aa.rev/aa.tag);P.p26=mk(pa,oS,k*q)}
+const PN={e26:'26년 추정',p26:'26년 목표',a25:'25년 실적'};
+const opt=()=>({alloc:$('alloc').checked,pfix:$('pfix').checked});
+function calc(s,o=opt()){const v=s.own*D.K/s.prO+(1-s.own)*D.K/s.prE+s.own*OWNF+(1-s.own)*s.ext+s.own*s.ad+s.logi+s.sub+(o.pfix?0:s.prov),fix=s.fix+(o.alloc?D.alloc:0)+(o.pfix?s.prov*(s.pb||s.rev):0),cm=1-v,p=cm*s.rev-fix;return{cm,fix,p,bep:cm>0?fix/cm:Infinity,v}}
+const SN={rev:'연 매출',prO:'자사몰 판가율',prE:'외부몰 판가율',own:'자사몰 매출 비중',ext:'외부몰 평균 수수료율',ad:'자사몰 광고비율 (자사몰 매출 대비)',logi:'물류비율',prov:'충당금(평가감) 비율',fix:'고정비 (인건비·경비·촬영비 등)'},SL=D.sliders.map(([k,a,b,t])=>k=='rev'||k=='fix'?[k,SN[k],a,b,t,1e8,'억']:[k,SN[k],a,b,t,.01,'%']);
+$('sls').innerHTML=SL.map(([k,t,a,b,s,u,n])=>`<div class="sl"><label for="r-${k}"><span>${t}</span><output id="o-${k}"></output></label><input type="range" id="r-${k}" min="${a}" max="${b}" step="${s}"><div class="s"><span>${a}${n}</span><span id="b-${k}"></span><span>${b}${n}</span></div></div>`).join('');
+const fv=(k,x)=>{const q=SL.find(z=>z[0]==k);return(x/q[5]).toFixed(1)+q[6]};
+const LV=[['rev','매출 10% 늘리기',s=>({rev:s.rev*1.1})],['prO','자사몰 판가율 +1%p',s=>({prO:s.prO+.01})],['prE','외부몰 판가율 +1%p',s=>({prE:s.prE+.01})],['own','자사몰 비중 +5%p',s=>({own:Math.min(.95,s.own+.05)})],['ext','외부몰 수수료 -1%p',s=>({ext:s.ext-.01})],['ad','자사몰 광고비율 -1%p',s=>({ad:s.ad-.01})],['logi','물류비율 -1%p',s=>({logi:s.logi-.01})],['prov','충당금 비율 -1%p',s=>({prov:s.prov-.01})],['fix','고정비 5% 줄이기',s=>({fix:s.fix*.95})]];
+function solve(k){const q=SL.find(z=>z[0]==k),f=x=>calc({...st,[k]:x}).p;let a=q[2]*q[5],b=q[3]*q[5],fa=f(a),fb=f(b);if(k=='rev'){const c=calc(st);return isFinite(c.bep)&&!opt().pfix?c.bep:null}if(fa*fb>0)return null;for(let i=0;i<60;i++){const m=(a+b)/2,y=f(m);if(y*fa>0){a=m;fa=y}else b=m}return(a+b)/2}
+function sim(){
+ const c=calc(st),be=P[cur]||P.e26,gap=isFinite(c.bep)?(st.rev/c.bep-1)*100:null,base=calc(P.e26);
+ for(const[k]of SL){$('o-'+k).textContent=fv(k,st[k]);$('b-'+k).textContent=PN[cur]?'기준 '+fv(k,be[k]):'';if(document.activeElement!==$('r-'+k)||!drag)$('r-'+k).value=st[k]/SL.find(z=>z[0]==k)[5];$('r-'+k).setAttribute('aria-valuetext',fv(k,st[k]))}
+ $('res').innerHTML=[['연간 직접이익',(c.p>0?'+':'')+ok(c.p),`26년 추정보다 ${sg(((c.p-base.p)/1e8).toFixed(1))}억`],['손익분기 매출',isFinite(c.bep)?ok(c.bep):'달성 불가',isFinite(c.bep)?`부가세 포함 ${ok(c.bep*1.1)}`:'팔수록 손해인 구조'],['공헌이익률',(c.cm*100).toFixed(1)+'%',`고정비 ${ok(c.fix)}`],[gap!=null&&gap<0?'흑자까지 부족한 매출':'매출 여유',gap==null?'–':ok(Math.abs(st.rev-c.bep)),gap==null?'':gap<0?`지금보다 ${((c.bep/st.rev-1)*100).toFixed(0)}% 더 필요`:`${((1-c.bep/st.rev)*100).toFixed(0)}% 줄어도 흑자`]].map(x=>`<div><span>${x[0]}</span><b>${x[1]}</b><span>${x[2]}</span></div>`).join('');
+ for(const b of $('ps').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.p==cur&&!dirty);
+ bep(c);
+ const sh=E.map(d=>d.rev/ea.rev),b0=calc(P.e26,{alloc:false,pfix:false}),f=sh.map((q,i)=>prof(E[i])+(q*st.rev*c.cm-c.fix/12)-(q*P.e26.rev*b0.cm-b0.fix/12));bars('fc',E.map(prof),f,'26년','27년');
+ const pos=f.filter(x=>x>0).length;let cu=0,mn=0,mi=0;f.forEach((x,i)=>{cu+=x;if(cu<mn){mn=cu;mi=i}});
+ $('fct').textContent=`흑자인 달은 12개월 중 ${pos}개월이에요. 누적 손실은 ${mn<0?`${mi+1}월에 ${ok(-mn)}으로 가장 깊어져요`:'생기지 않아요'}. 월별 매출 비중과 비용 흐름은 26년과 같다고 봤어요.`;
+ goal(c);
+ const L=LV.map(([k,t,g])=>[k,t,calc({...st,...g(st)}).p-c.p,solve(k)]).sort((a,b)=>b[2]-a[2]),mx=Math.max(...L.map(x=>Math.abs(x[2])));
+ $('lev').innerHTML=`<div class="lv h"><span>바꾸는 항목</span><span>연간 이익 변화</span><b></b><em>이것만으로 손익 0</em></div>`+L.map(x=>`<div class="lv"><span>${x[1]}</span><i class="${x[2]<0?'n':''}" style="width:${Math.abs(x[2])/mx*100}%"></i><b class="${cls(x[2])}">${sg((x[2]/1e8).toFixed(1))}억</b><em>${x[3]==null?'단독으로는 어려움':fv(x[0],x[3])}</em></div>`).join('');
+ const ch=[['자사몰',D.K/st.prO,OWNF,st.ad],['외부몰',D.K/st.prE,st.ext,0]];
+ $('ue').innerHTML=ch.map(([n,g,fe,ad])=>{const p=[['원가',g],['충당금',st.prov],['유통비',fe],['광고',ad],['물류·부자재',st.logi+st.sub]].filter(x=>x[1]>.0005),l=1-sum(p,x=>x[1]),w=x=>x*1e4;return`<div style="margin-top:16px"><div style="display:flex;justify-content:space-between;align-items:baseline"><b>${n}</b><b class="${cls(l)}" style="font-size:22px">${l<0?'손해':'남는 돈'} ${f0(Math.abs(w(l)))}원</b></div><div class="ue" aria-hidden="true">${p.map(x=>`<span style="flex:${x[1]} 0 0">${x[1]>.11?x[0]:''}</span>`).join('')}${l>0?`<span style="flex:${l} 0 0;background:var(--upf);color:#fff"></span>`:''}</div><p class="s">${p.map(x=>`${x[0]} ${f0(w(x[1]))}원`).join(', ')}</p></div>`}).join('');
+ scen(c)}
+function goal(c){const g=+$('goal').value*1e8,need=c.cm>0?(c.fix+g)/c.cm:null;$('gt').innerHTML=need==null||!isFinite(g)?'지금 구조로는 매출을 늘려도 달성할 수 없어요.':`지금 구조라면 연 매출 <b>${ok(need)}</b>이 필요해요.`}
+function bep(c){const s=$('bc'),W=s.clientWidth,H=290,L=40,mr=SL[0][3],mxX=Math.max(mr,Math.min(mr*2,isFinite(c.bep)?c.bep/1e8*1.15:mr)),yM=Math.max(c.fix,c.cm*mxX*1e8,1)/1e8*1.12,yL=Math.min(0,c.cm*mxX),X=v=>L+v/mxX*(W-L-8),Y=v=>14+(yM-v)/(yM-yL)*(H-44),F=c.fix/1e8,r=st.rev/1e8,y=c.cm*r;let h='';
+ const q=yM>25?10:yM>12?5:2;for(let v=0;v<yM;v+=q)h+=`<line x1="${L}" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${Y(v)+4}" text-anchor="end">${v}억</text>`;
+ for(let v=50;v<=mxX;v+=50)h+=`<text x="${X(v)}" y="${H-4}" text-anchor="middle">매출 ${v}억</text>`;
+ h+=`<line x1="${L}" x2="${W}" y1="${Y(F)}" y2="${Y(F)}" stroke="var(--ink)" stroke-width="2"/><text x="${L+8}" y="${Y(F)-8}" style="fill:var(--ink);font-weight:700">고정비 ${F.toFixed(1)}억</text><line x1="${X(0)}" y1="${Y(0)}" x2="${X(mxX)}" y2="${Y(c.cm*mxX)}" stroke="var(--upf)" stroke-width="2.5"/><line x1="${X(r)}" x2="${X(r)}" y1="${Y(y)}" y2="${Y(F)}" stroke="var(${y<F?'--downf':'--upf'})" stroke-width="6"/><circle cx="${X(r)}" cy="${Y(y)}" r="6" fill="var(--ink)" stroke="var(--soft)" stroke-width="2"/><text x="${X(r)}" y="${Y(Math.min(y,F))+22}" text-anchor="middle" style="fill:var(--ink);font-weight:700">27년 ${r.toFixed(0)}억</text>`;
+ if(isFinite(c.bep)&&c.bep/1e8<=mxX){const b=c.bep/1e8,e=X(b)>W-60;h+=`<circle cx="${X(b)}" cy="${Y(F)}" r="6" fill="var(--upf)" stroke="var(--soft)" stroke-width="2"/><text x="${X(b)}" y="${Y(F)-14}" text-anchor="${e?'end':'middle'}" style="fill:var(--up);font-weight:800">BEP ${b.toFixed(1)}억</text>`}
+ s.innerHTML=h;s.onpointermove=e=>{const v=(e.clientX-s.getBoundingClientRect().left-L)/(W-L-8)*mxX;v>=0&&v<=mxX?tt(e,`매출 ${v.toFixed(0)}억\n공헌이익 ${(v*c.cm).toFixed(1)}억\n직접이익 ${(v*c.cm-F).toFixed(1)}억`):0};s.onpointerleave=()=>tip.style.display='none'}
+function scen(c){const R=[...Object.entries(PN).map(([k,n])=>[n+' 구조',calc(P[k]),P[k].rev]),...saved.map((s,i)=>['저장 '+(i+1),calc(s),s.rev]),['지금 조합',c,st.rev]];
+ $('sc').innerHTML='<thead><tr><th>시나리오</th><th>매출</th><th>공헌이익률</th><th>BEP</th><th>직접이익</th></tr></thead><tbody>'+R.map((r,i)=>`<tr class="${i==R.length-1?'t':''}"><th scope="row">${r[0]}</th><td>${ok(r[2])}</td><td>${(r[1].cm*100).toFixed(1)}%</td><td>${isFinite(r[1].bep)?ok(r[1].bep):'불가'}</td><td class="${cls(r[1].p)}">${ok(r[1].p)}</td></tr>`).join('')+'</tbody>'}
+let dirty=false,drag=false;const load=k=>{cur=k;st={...P[k],pb:P[k].rev};dirty=false;sim()};
+for(const[k,,,,,u]of SL)$('r-'+k).addEventListener('input',e=>{drag=true;st[k]=+e.target.value*u;dirty=true;sim();drag=false});
+$('ps').addEventListener('click',e=>e.target.dataset.p&&load(e.target.dataset.p));
+for(const i of['alloc','pfix'])$(i).addEventListener('change',()=>sim());$('goal').addEventListener('input',()=>goal(calc(st)));
+const LS='pnl-sim-v1',store=()=>{try{localStorage.setItem(LS,JSON.stringify(saved))}catch{}};try{const q=JSON.parse(localStorage.getItem(LS));if(Array.isArray(q))saved=q.slice(-3)}catch{}
+$('sv').onclick=()=>{saved=[...saved,{...st}].slice(-3);store();scen(calc(st))};$('cl').onclick=()=>{saved=[];store();scen(calc(st))};
+$('mon').innerHTML=E.map((_,i)=>`<button data-m="${i+1}">${i+1}월</button>`).join('');
+$('mon').onclick=e=>{if(e.target.dataset.m){mo=+e.target.dataset.m;pl()}};$('vw').onclick=e=>{if(e.target.dataset.v){view=e.target.dataset.v;pl()}};$('bv').onclick=e=>{if(e.target.dataset.v){bv=e.target.dataset.v;pl()}};$('det').onchange=pl;
+for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);
+pl();load('e26');
+let lw=0;const ro=new ResizeObserver(()=>{const w=$('mc').clientWidth;if(w==lw)return;lw=w;bars('mc',D.a25.map(prof),E.map(prof),'25년','26년');sim()});ro.observe($('mc'));
+}
+</script></body></html>
+"""
+
+
 def main():
     _pt = {"t0": time.perf_counter()}   # 261220 속도진단: 구간별 시각 기록
     st.set_page_config(page_title="온라인팀 미니 ERP", page_icon="📊", layout="wide")
@@ -14906,6 +15220,9 @@ def main():
 
     if menu == MENU_WORK:   # 261223: 매출 데이터를 부르기 전에 실행(로딩 안 기다림)
         render_workware()
+        return
+    if menu == MENU_PNL:    # 261223: 손익 스냅샷만 읽음(매출 로딩 안 기다림)
+        render_pnl_sim()
         return
 
     _pt["pre"] = time.perf_counter()
