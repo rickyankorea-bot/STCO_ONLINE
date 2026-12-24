@@ -15240,13 +15240,27 @@ def _pnl_clean(raw):
     return out
 
 
-def _pnl_is_lead():
-    """팀장 계정인지. 화면 세션값이 아니라 DB 계정 정보(관리자 권한 + 명단의 직위)로 매번 다시 확인한다."""
-    u = get_user(st.session_state.get("auth_user", ""))
-    if not u or u["role"] != "admin" or str(u["active"]).upper() == "N":
+def _pnl_is_lead(cur):
+    """팀장 계정인지. 화면 세션값이 아니라 DB에서 매번 다시 확인하고, 확인이 안 되면 팀장이 아닌 것으로 본다.
+    관리자 권한이 있는 계정 중에서
+      · 손익 데이터를 올린 계정(팀장만 올릴 수 있음)이 아직 관리자로 쓰이고 있으면 그 계정만 팀장
+      · 올린 기록이 없거나 그 계정이 더는 관리자가 아니면 '업무·프로젝트 > 파트 설정'의 직위가 팀장인 계정
+    261224: 코드에 적힌 팀원 명단이 없어져서 바꿈. 저장소가 공개 상태라 여기에 이름을 적지 말 것."""
+    def admin(name):
+        r = get_user(name) if name else None
+        return bool(r) and r["role"] == "admin" and str(r["active"]).upper() != "N"
+
+    try:
+        me = st.session_state.get("auth_user", "")
+        if not admin(me):
+            return False
+        if cur and admin(cur["who"]):
+            return me == cur["who"]
+        with get_engine().connect() as conn:
+            r = conn.execute(text('SELECT "title" FROM "ww_people" WHERE "id"=:i'), {"i": me}).fetchone()
+        return bool(r) and r[0] == "팀장"
+    except Exception:
         return False
-    name = str(u["display_name"] or u["username"])
-    return any(k in name and title == "팀장" for k, (_, title) in _WW_ROSTER.items())
 
 
 # 공식 손익(25년)에서 빠져 있는 매장 — 25년 1~11월 매월 공식 매출과 일치하는 것을 확인한 기준.
@@ -15417,7 +15431,7 @@ def render_pnl_sim():
     try:
         _pnl_ensure_table()
         cur = _pnl_get("data")
-        lead = _pnl_is_lead()
+        lead = _pnl_is_lead(cur)
         if lead:
             cur = _pnl_upload(cur)
     except Exception as ex:
