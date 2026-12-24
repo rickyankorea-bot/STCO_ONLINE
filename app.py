@@ -13797,7 +13797,7 @@ def render_own_vs_ext(df):
 #     '앞 업무 대기 / 시작 가능 / 앞 업무 변경'은 저장하지 않고 그때그때 계산한다(지연과 같은 방식).
 #   · 다른 파트로 넘어가는 태스크는 산출물 링크가 있어야 완료된다.
 #   · 넘겨받은 담당자는 사유를 적어 앞 업무에 수정을 요청할 수 있다(앞 업무가 완료 → 진행으로 돌아간다).
-#   · 템플릿: 기본 '월 세일 행사' + 진행한 프로젝트를 저장한 것(ww_templates).
+#   · 템플릿(ww_templates): 처음 한 번 넣어 주는 기본 3개 + 팀장·파트리더가 만든 것. 고치기·지우기는 만든 사람과 팀장·관리자.
 #   · 멤버 선정, 프로세스 직접 구성, 파트·직위는 화면의 '파트 설정'에서 지정(ww_people).
 #     저장소가 공개 상태라 팀원 이름은 코드에 적지 않는다.
 #   · 화면(_WW_HTML)은 이 파일 안에 들어 있는 양방향 컴포넌트다 → app.py 하나만 올리면 된다.
@@ -13808,58 +13808,103 @@ def render_own_vs_ext(df):
 #   · 상태 5개: 대기 → 진행 → (승인 필요 시) 승인대기 → 완료 / 막힘(이유 필수). 지연은 마감일로 자동 판정.
 #   · 상태는 담당자(정·부) 본인만 변경, 승인대기는 승인자만 처리(관리자 계정도 예외 없음).
 #   · '산출물 필수' 태스크는 산출물 없이 완료 불가. 코멘트 4개부터 "직접 이야기해 보세요" 안내.
-#   수정 권한: 프로젝트 정보·프로세스 = PO·승인자·관리자 / 태스크 내용 = PO·승인자·관리자·만든 사람
+#   수정 권한(261224 확정): 책임자(PO)·서브책임자(S.PO)·팀장·관리자 = 프로젝트와 태스크 관리, 마감 연장 요청에 답하기.
+#     책임자·팀장·관리자만 = 책임자·서브책임자 변경, 승인할 사람 변경·승인 조건 끄기, 프로젝트 보관.
+#     서브책임자는 자기가 맡은 태스크의 마감을 직접 못 바꾸고 연장을 요청한다. 화면의 '권한 보기' 표(powPop)와 같이 고칠 것.
+#   · 승인 = 태스크마다 고른 '승인할 사람'(apr)만. ww_projects.approver는 화면에 없는 기본 승인자(팀장)이고 apr가 빈 옛 태스크에 쓴다.
+#   · 마감을 뒤로 미루면 이유 필수(코멘트로 남고 slip +1). 담당자는 연장 요청(ext) → 책임자 등이 수락/거절.
+#   · 마감 ASAP = due에 'ASAP'. 날짜가 없어 지연으로는 세지 않는다(며칠 지나면 지연으로 볼지는 보류, 261224).
+#   · 성공의 모습(goal) = 문제의 현상·정성지표·정량지표 JSON. 가설은 hyp 칸.
 #   · 내 업무(261223 추가 요청): A.맡긴 일 = 내가 요청자인 일(담당자별) / B.받은 일 = 내가 담당(정·부)인 일(마감순).
 #     보는 범위 = 팀장·관리자는 전원, 파트리더는 자기 파트원, 팀원은 본인.
 #   · 첫 화면(261224) = 누구나 '내 업무 > 한눈에 보기'(먼저 챙길 일, 내 프로젝트, 지시받은 업무, 맡긴 업무).
-#   · 전체 현황(261224 확정) = 팀장·관리자·파트리더만 보는 화면. 프로젝트와 단건 업무의 승인대기·막힘·지연을 한 목록에 모은다.
+#   · 팀 현황(261224 확정) = 팀장·관리자·파트리더만 보는 화면. 팀원별 업무 + 프로젝트 외 요청 + 승인·막힘·지연.
 #     파트리더는 '내 파트 / 전체', 팀장은 '전체 / 파트별' 버튼. 다른 파트의 단건 업무는 파트리더에게 보이지 않는다.
 #     개인별 보기 = 고른 사람이 맡은 프로젝트 업무와 단건 업무. 팀장·관리자는 전원, 파트리더는 자기 파트원만 고를 수 있다.
 #   · 스텝·태스크 번호(261224) = 설계한 순서일 뿐 진행 순서가 아니다. 일정은 태스크의 시작일(기본 오늘)·종료일로 정한다.
 #     스텝과 프로젝트의 기간은 하위 태스크의 가장 빠른 시작일 ~ 가장 늦은 종료일로 자동 계산한다.
 #   · 시작 조건(261224) = '바로 시작'(앞 업무 없음, 시작일 기본 오늘) / '앞 업무 끝나야 시작'(시작일 기본 앞 업무 종료일 다음 날).
 #   · 단건 업무(프로젝트 없는 요청) = pid가 빈 태스크. 승인자는 요청자. 요청자·담당자와 그 파트리더, 관리자에게만 보인다.
-#              태스크 추가·코멘트·링크 = 누구나 / '승인 필요·산출물 필수' 해제 = PO·승인자·관리자만
+#              태스크 추가·코멘트·링크 = 누구나
 # ==============================================================================
-_WW_SCHEMA = 3
+_WW_SCHEMA = 4
 _WW_TABLES = {
     "ww_projects": ["id", "name", "cat", "start_d", "end_d", "po", "approver", "hyp", "phases",
-                    "archived", "created_by", "created_at", "members", "open_d", "close_d"],
+                    "archived", "created_by", "created_at", "members", "open_d", "close_d",
+                    "spo", "goal"],   # spo = 서브책임자, goal = 성공의 모습(JSON)
     "ww_tasks": ["id", "pid", "phase", "name", "lead", "sub", "due", "status", "block", "brief",
                  "need_appr", "need_file", "deleted", "requester", "created_by", "created_at", "updated_at", "done_at",
-                 "prev", "seen_at", "start_d"],   # start_d = 시작일(261224), due = 종료일(마감) / prev = 앞 업무 id 목록(JSON), seen_at = 앞 업무를 마지막으로 확인한 시각
+                 "prev", "seen_at", "start_d",
+                 "out", "apr", "slip", "ext"],   # out = 산출물 이름, apr = 승인할 사람, slip = 마감 미룬 횟수, ext = 연장 요청(JSON)
+    # start_d = 시작일(261224), due = 종료일(마감) / prev = 앞 업무 id 목록(JSON), seen_at = 앞 업무를 마지막으로 확인한 시각
     "ww_comments": ["id", "tid", "who", "body", "created_at"],
     "ww_links": ["id", "tid", "kind", "title", "url", "who", "created_at"],
     "ww_log": ["id", "who", "op", "ref", "detail", "created_at"],   # 변경 이력 + 중복 처리 방지
-    "ww_people": ["id", "part", "title", "updated_by", "updated_at"],   # id = ERP 계정
-    "ww_templates": ["id", "name", "body", "deleted", "created_by", "created_at"],
+    "ww_people": ["id", "part", "title", "updated_by", "updated_at", "rank"],   # id = ERP 계정
+    "ww_templates": ["id", "name", "body", "deleted", "created_by", "created_at"],   # created_by가 비면 기본 템플릿(팀장 것으로 본다)
+    "ww_settings": ["id", "body", "updated_by", "updated_at"],   # id='cats' → 프로젝트 유형 목록(JSON)
 }
 _WW_PARTS = ["자사몰파트", "외부몰파트", "디자인파트", "전체"]
 _WW_TITLES = ["", "파트리더", "팀장"]
-_WW_CATS = ["자사몰 기획전", "상품 운영", "콘텐츠·SNS", "외부몰", "기타"]
+_WW_RANKS = ["", "부장", "차장", "과장", "대리", "사원"]
+_WW_CATS = ["자사몰 기획전", "상품 운영", "콘텐츠·SNS", "외부몰", "기타"]   # 처음 값. 고친 뒤에는 ww_settings
 
 
 def _ww_builtin():
-    """기본 템플릿. off = 오픈일 기준 일수(base가 close면 행사 종료일 기준), prev = 앞 업무의 k, st = 오픈일 기준 시작일(없으면 자동)."""
-    def t(k, ph, name, part, off, prev=(), appr=False, file=False, base="open", brief="", st=None):
-        return {"k": k, "ph": ph, "name": name, "part": part, "off": off, "base": base,
-                "prev": list(prev), "appr": appr, "file": file, "brief": brief, "lead": "", "st": st}
-    j, d = "자사몰파트", "디자인파트"
-    return [{"id": "sale", "name": "월 세일 행사", "cat": "자사몰 기획전", "builtin": True,
-             "phases": ["행사 기획", "디자인·상품 준비", "페이지 적용·카카오 준비", "발송·행사"],
-             "items": [
-                 t("a", 0, "행사 기획", j, -21, appr=True, file=True, brief="행사 콘셉트, 기간, 할인 조건, 주력 상품, 예상 매출과 그 이유"),
-                 t("b", 0, "디자인 기획서 작성", j, -18, "a", file=True, brief="페이지 구성, 문구, 필요한 배너와 크기, 참고 이미지"),
-                 t("c", 1, "행사 디자인 제작", d, -9, "b", file=True),
-                 t("d", 1, "행사 상품 셀렉·세팅", j, -9, "a"),
-                 t("e", 2, "행사 페이지에 상품 적용", j, -5, "cd"),
-                 t("f", 2, "카카오 채널 상품 기획", j, -6, "d", file=True, brief="발송 문구, 넣을 상품, 연결할 페이지"),
-                 t("g", 2, "카카오 이미지 디자인", d, -3, "f", file=True),
-                 t("h", 3, "카카오 발송안 확정", j, -1, "eg", appr=True, file=True, brief="최종 문구, 이미지, 발송 대상, 발송 시각"),
-                 t("i", 3, "카카오 채널 발송", j, 0, "h"),
-                 t("j", 3, "행사 진행", j, 0, "i", base="close", st=0),
-                 t("k", 3, "행사 결과 리뷰", j, 3, "j", file=True, base="close", brief="예상 매출과 실제 매출, 잘된 점, 다음에 바꿀 점"),
-             ]}]
+    """처음 한 번 ww_templates에 넣는 기본 템플릿. 그 뒤에는 화면에서 고친 내용이 기준이다(지운 것은 다시 넣지 않는다).
+    basis open = 오픈일(base가 close면 행사 종료일)에서 off일, start = 시작일부터 차례로 dur일씩. prev = 앞 업무의 k."""
+    def item(k, ph, name, prev, out, appr, brief, **x):
+        return {"part": "", "off": None, "base": "open", "st": None, "dur": None, "lead": "", "apr": "", "asap": False, **x,
+                "k": k, "ph": ph, "name": name, "prev": list(prev), "appr": appr, "file": bool(out), "out": out, "brief": brief}
+
+    def day(k, ph, name, part, off, prev="", out="", appr=False, base="open", st=None, brief=""):
+        return item(k, ph, name, prev, out, appr, brief, part=part, off=off, base=base, st=st)
+
+    def run(k, ph, name, dur, prev="", out="", appr=False, brief=""):
+        return item(k, ph, name, prev, out, appr, brief, dur=dur)
+
+    j, d, o = "자사몰파트", "디자인파트", "외부몰파트"
+    return [
+        {"id": "mall", "name": "자사몰 행사", "cat": "자사몰 기획전", "basis": "open",
+         "phases": ["행사 기획", "디자인·광고 준비", "어드민·외부몰 세팅", "행사·리뷰"], "items": [
+            day("a", 0, "행사 기획", j, -14, out="행사 기획안", appr=True, brief="행사 콘셉트, 기간, 할인 조건, 주력 상품, 예상 매출과 그 이유"),
+            day("b", 0, "디자인·광고 의뢰서 작성", j, -12, "a", out="디자인·광고 의뢰서", brief="필요한 페이지와 배너, 광고 소재의 크기와 문구, 참고 이미지"),
+            day("c", 0, "행사 상품·가격 확정", j, -10, "a", out="행사 상품·가격표"),
+            day("d", 1, "행사 페이지·배너 디자인", d, -5, "b", out="페이지·배너 이미지"),
+            day("e", 1, "광고 소재 디자인", d, -5, "b", out="광고 소재 이미지"),
+            day("f", 2, "어드민 상품·가격·쿠폰 세팅", j, -3, "c"),
+            day("g", 2, "외부몰 가격 반영", o, -2, "c", brief="이번 행사 가격을 함께 바꿔야 하는 외부몰과 상품을 확인하고 반영"),
+            day("h", 2, "행사 페이지 적용", j, -2, "cd"),
+            day("i", 2, "광고 세팅", j, -2, "e"),
+            day("j", 2, "오픈 전 최종 점검", j, -1, "fghi", appr=True, brief="가격, 쿠폰, 페이지 링크, 품절 상품, 광고 연결 페이지"),
+            day("k", 3, "행사 진행", j, 0, "j", base="close", st=0),
+            day("l", 3, "행사 결과 리뷰", j, 3, "k", out="행사 결과 리뷰", base="close", brief="예상 매출과 실제 매출, 잘된 점, 다음에 바꿀 점"),
+         ]},
+        {"id": "improve", "name": "프로세스 개선", "cat": "기타", "basis": "start",
+         "phases": ["현재 상태 파악", "개선안 만들기", "시험 적용", "정착"], "items": [
+            run("a", 0, "지금 하는 방식 정리", 3, out="현재 업무 흐름", brief="누가, 어떤 순서로, 무엇을 쓰는지. 한 번 할 때 걸리는 시간과 횟수"),
+            run("b", 0, "문제와 원인 찾기", 2, "a", brief="오래 걸리는 곳, 실수가 나는 곳, 기다리는 곳과 그 이유"),
+            run("c", 1, "목표 정하기", 1, "b", brief="무엇을 얼마나 줄일지 숫자로. 예: 가격 반영 4시간 → 1시간"),
+            run("d", 1, "개선안 작성", 3, "c", out="개선안", appr=True, brief="바꿀 내용, 필요한 도구와 도움, 시험해 볼 범위"),
+            run("e", 2, "작은 범위로 시험 적용", 7, "d"),
+            run("f", 2, "시험 결과 확인·보완", 2, "e", out="시험 결과", brief="목표와 비교한 숫자, 불편했던 점, 고칠 점"),
+            run("g", 3, "새 업무 방식 문서로 정리", 2, "f", out="업무 매뉴얼"),
+            run("h", 3, "팀에 공유하고 적용", 1, "g"),
+            run("i", 3, "2주 써보고 효과 확인", 14, "h", out="개선 전후 비교", brief="바꾸기 전과 후의 시간, 실수 횟수 비교"),
+         ]},
+        {"id": "routine", "name": "루틴 업무 프로젝트화", "cat": "기타", "basis": "start",
+         "phases": ["루틴 업무 고르기", "스텝·태스크로 나누기", "한 번 해보기", "템플릿으로 저장"], "items": [
+            run("a", 0, "반복하는 업무 목록 만들기", 2, out="반복 업무 목록", brief="업무 이름, 주기(매일·매주·매월), 담당자, 걸리는 시간"),
+            run("b", 0, "프로젝트로 만들 업무 고르기", 1, "a", appr=True, brief="여러 사람이 이어서 하거나 자주 빠뜨리는 업무부터"),
+            run("c", 1, "스텝과 태스크로 나누기", 2, "b"),
+            run("d", 1, "담당자·승인할 사람·산출물 정하기", 1, "c"),
+            run("e", 1, "걸리는 기간과 앞뒤 순서 정하기", 1, "c"),
+            run("f", 2, "한 주기 실제로 진행", 7, "de"),
+            run("g", 2, "빠진 일과 필요 없는 일 고치기", 1, "f"),
+            run("h", 3, "템플릿으로 저장", 1, "g", brief="진행한 프로젝트를 열고 '템플릿으로 저장'을 누르기 (팀장·파트리더만 가능)"),
+            run("i", 3, "담당자에게 공유하고 다음 주기 시작", 1, "h"),
+         ]},
+    ]
 
 
 class _WWError(Exception):
@@ -13869,6 +13914,7 @@ class _WWError(Exception):
 @st.cache_resource(show_spinner=False)
 def _ww_ensure_tables(schema):
     """테이블 자동 생성(서버가 켜진 뒤 1회). Supabase에서는 외부 공개 API로 읽히지 않게 RLS도 켠다."""
+    import json
     eng = get_engine()
     with eng.begin() as conn:
         for t, cols in _WW_TABLES.items():
@@ -13887,6 +13933,11 @@ def _ww_ensure_tables(schema):
         conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS "ww_tasks_pid" ON "ww_tasks" ("pid")')
         conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS "ww_comments_tid" ON "ww_comments" ("tid")')
         conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS "ww_links_tid" ON "ww_links" ("tid")')
+        for i, b in enumerate(_ww_builtin()):   # 이미 있으면(지운 것 포함) 건드리지 않는다
+            conn.execute(text('INSERT INTO "ww_templates" ("id","name","body","deleted","created_by","created_at") '
+                              "VALUES (:i,:n,:b,'N','',:c) ON CONFLICT (\"id\") DO NOTHING"),
+                         {"i": b["id"], "n": b["name"], "c": f"2026-12-24 00:00:0{i}",
+                          "b": json.dumps({k: v for k, v in b.items() if k not in ("id", "name")}, ensure_ascii=False)})
     return True
 
 
@@ -13922,6 +13973,45 @@ def _ww_day(v, label, required=False):
         raise _WWError(f"{label} 날짜를 확인해 주세요.")
 
 
+def _ww_due(v):
+    """종료일(마감). 날짜이거나 'ASAP'."""
+    return "ASAP" if v == "ASAP" else _ww_day(v, "종료일")
+
+
+def _ww_json(v, empty):
+    """JSON 칸 읽기(비어 있거나 깨져 있으면 empty)."""
+    import json
+    try:
+        x = json.loads(v or "")
+        return x if isinstance(x, type(empty)) else empty
+    except Exception:
+        return empty
+
+
+def _ww_cats(conn):
+    """프로젝트 유형 목록."""
+    r = _ww_rows(conn, 'SELECT "body" FROM "ww_settings" WHERE "id"=\'cats\'')
+    return [str(x) for x in _ww_json(r[0]["body"], [])] if r and _ww_json(r[0]["body"], []) else list(_WW_CATS)
+
+
+def _ww_goal(g):
+    """성공의 모습 확인. on = 줄마다 고른 항목(빈칸 = 쓰지 않음)."""
+    import json
+    g = g if isinstance(g, dict) else {}
+    on = []
+    for k in (g.get("on") or [])[:4]:
+        on.append(k if k in ("issue", "hyp", "qual", "quant") and k not in on else "")
+    rows = []
+    for q in (g.get("quant") or [])[:10]:
+        q = q if isinstance(q, dict) else {}
+        q = {k: _ww_txt(q.get(k), n, "정량지표") for k, n in
+             (("name", 60), ("src", 60), ("best", 30), ("goal", 30), ("avg", 30), ("low", 30), ("fail", 30))}
+        if any(q.values()):
+            rows.append(q)
+    return json.dumps({"on": on, "issue": _ww_txt(g.get("issue"), 500, "문제의 현상"),
+                       "qual": _ww_txt(g.get("qual"), 500, "정성지표"), "quant": rows}, ensure_ascii=False)
+
+
 def _ww_phases(p):
     import json
     try:
@@ -13941,7 +14031,8 @@ def _ww_list(v):
 
 
 def _ww_people(conn):
-    return {r["id"]: (r["part"] or "", r["title"] or "") for r in _ww_rows(conn, 'SELECT * FROM "ww_people"')}
+    """{계정: (파트, 직위, 직급)}"""
+    return {r["id"]: (r["part"] or "", r["title"] or "", r["rank"] or "") for r in _ww_rows(conn, 'SELECT * FROM "ww_people"')}
 
 
 def _ww_scope(me, users, people):
@@ -13949,7 +14040,7 @@ def _ww_scope(me, users, people):
     mine = next((u for u in users if u["username"] == me), None)
     if not mine:
         return {me}
-    part, title = people.get(me, ("", ""))
+    part, title = people.get(me, ("", ""))[:2]
     if mine["role"] == "admin" or title == "팀장":
         return {u["username"] for u in users}
     if title == "파트리더" and part:
@@ -14001,6 +14092,10 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
     with get_engine().begin() as conn:
         if _ww_rows(conn, 'SELECT "id" FROM "ww_log" WHERE "id"=:n', n=n):
             return   # 이미 반영된 요청
+        people = _ww_people(conn)
+        title = people.get(me, ("", ""))[1]
+        boss = is_admin or title == "팀장"          # 팀장은 언제나 책임자와 같은 권한
+        lead_up = boss or title == "파트리더"        # 템플릿·유형을 관리할 수 있는 사람
 
         def project(pid):
             r = _ww_rows(conn, 'SELECT * FROM "ww_projects" WHERE "id"=:i', i=str(pid or ""))
@@ -14008,8 +14103,36 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                 raise _WWError("프로젝트를 찾지 못했어요. 새로고침해 주세요.")
             return r[0]
 
+        def owner(p):
+            """책임자와 팀장·관리자."""
+            return boss or me in (p["po"], p["approver"])
+
         def manager(p):
-            return is_admin or me in (p["po"], p["approver"])
+            """프로젝트를 함께 관리하는 사람 = owner + 서브책임자."""
+            return owner(p) or bool(p.get("spo")) and me == p["spo"]
+
+        def chief():
+            """승인할 사람을 고르지 않았을 때의 기본 승인자 = 팀장(파트 설정). 없으면 화면이 보낸 관리자."""
+            return next((u for u in sorted(active) if people.get(u, ("", ""))[1] == "팀장"), "") \
+                or user(ev.get("approver"), "승인할 사람", True)
+
+        def cat(old=""):
+            c = str(ev.get("cat") or "")
+            L = _ww_cats(conn)
+            return c if c in L or c and c == old else old or L[0]
+
+        def tpl_free(name, tid=""):
+            if _ww_rows(conn, 'SELECT "id" FROM "ww_templates" WHERE "name"=:n AND "deleted"<>\'Y\' AND "id"<>:i', n=name, i=tid):
+                raise _WWError("같은 이름의 템플릿이 이미 있어요.")
+
+        def tpl_mine():
+            """고칠 템플릿 1건. 만든 사람과 팀장·관리자만."""
+            r = _ww_rows(conn, 'SELECT * FROM "ww_templates" WHERE "id"=:i AND "deleted"<>\'Y\'', i=str(ev.get("id") or ""))
+            if not r:
+                raise _WWError("템플릿을 찾지 못했어요. 새로고침해 주세요.")
+            if not (boss or r[0]["created_by"] == me):
+                raise _WWError("템플릿은 만든 사람과 팀장만 고칠 수 있어요.")
+            return r[0]
 
         def dates():
             s = _ww_day(ev.get("start"), "시작일", True)
@@ -14018,13 +14141,13 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                 raise _WWError("종료일이 시작일보다 빨라요.")
             o, c = _ww_day(ev.get("open"), "오픈일"), _ww_day(ev.get("close"), "행사 종료일")
             if o and c and c < o:
-                raise _WWError("행사 종료일이 오픈일보다 빨라요.")
+                raise _WWError("행사 종료일이 행사 오픈일보다 빨라요.")
             return s, e, o, c
 
         def span(x):
             """태스크의 시작일·종료일."""
-            a, b = _ww_day(x.get("start"), "시작일"), _ww_day(x.get("due"), "종료일")
-            if a and b and b < a:
+            a, b = _ww_day(x.get("start"), "시작일"), _ww_due(x.get("due"))
+            if a and b and b != "ASAP" and b < a:
                 raise _WWError("태스크의 종료일이 시작일보다 빨라요.")
             return {"start_d": a, "due": b}
 
@@ -14046,6 +14169,8 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                 [str(m) for m in (ev.get("members") or [])[:100] if str(m) in active] + [m for m in must if m])))
 
         ref, detail = "", ""
+        if op.startswith("tpl_") and not lead_up:
+            raise _WWError("템플릿은 팀장과 파트리더만 관리할 수 있어요.")
         if op == "p_new":
             s, e, o, c = dates()
             phases = [_ww_txt(x, 40, "스텝 이름", True) for x in (ev.get("phases") or [])[:20]]
@@ -14059,6 +14184,11 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
             if len(tasks) > 80:
                 raise _WWError("태스크는 한 번에 80개까지 만들 수 있어요.")
             ids = {str(x.get("k")): f"{ref}-{i:02d}" for i, x in enumerate(tasks)}   # 번호 순서 = 화면 순서
+            top = chief()
+            po = user(ev.get("po"), "책임자", True)
+            spo = user(ev.get("spo"), "서브책임자")
+            if spo == po:
+                raise _WWError("책임자와 서브책임자는 서로 다른 사람으로 골라주세요.")
             rows = []
             for x in tasks:
                 ph = x.get("ph")
@@ -14072,6 +14202,8 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                     "lead": user(x.get("lead"), "담당자"), **span(x), "status": "대기",
                     "brief": _ww_txt(x.get("brief"), 5000, "요청사항"), "need_appr": "Y" if x.get("appr") else "N",
                     "need_file": "Y" if x.get("file") else "N", "deleted": "N", "requester": me, "created_by": me,
+                    "apr": user(x.get("apr"), "승인할 사람") or top if x.get("appr") else "",
+                    "out": _ww_txt(x.get("out"), 200, "산출물 이름") if x.get("file") else "",
                     "created_at": now, "updated_at": now,
                     "prev": json.dumps([ids[str(k)] for k in dict.fromkeys(x.get("prev") or [])
                                         if str(k) in ids and ids[str(k)] != me_id])})
@@ -14081,39 +14213,49 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                 _ww_insert(conn, "ww_tasks", r)
             _ww_insert(conn, "ww_projects", {
                 "open_d": o, "close_d": c,
-                "members": members(me, ev.get("po"), ev.get("approver"), *[r["lead"] for r in rows]),
-                "id": ref, "name": detail, "cat": ev.get("cat") if ev.get("cat") in _WW_CATS else "기타",
-                "start_d": s, "end_d": e, "po": user(ev.get("po"), "책임자", True),
-                "approver": user(ev.get("approver"), "승인자", True), "hyp": _ww_txt(ev.get("hyp"), 500, "가설"),
+                "members": members(me, po, spo, *[r["lead"] for r in rows], *[r["apr"] for r in rows]),
+                "id": ref, "name": detail, "cat": cat(), "start_d": s, "end_d": e, "po": po, "spo": spo, "approver": top,
+                "hyp": _ww_txt(ev.get("hyp"), 500, "가설"), "goal": _ww_goal(ev.get("goal")),
                 "phases": json.dumps(phases, ensure_ascii=False), "archived": "N",
                 "created_by": me, "created_at": now})
         elif op in ("p_edit", "p_archive", "p_phase", "tpl_save"):
             p = project(ev.get("pid")); ref = p["id"]
             if not manager(p):
-                raise _WWError("프로젝트 정보는 책임자, 승인자, 관리자만 바꿀 수 있어요.")
+                raise _WWError("프로젝트 정보는 책임자, 서브책임자, 팀장만 바꿀 수 있어요.")
             if op == "tpl_save":
-                if not p["open_d"]:
-                    raise _WWError("프로젝트 수정에서 오픈일을 먼저 넣어주세요. 마감일을 오픈일 기준으로 저장해요.")
                 name = _ww_txt(ev.get("name"), 60, "템플릿 이름", True)
+                tpl_free(name)
+                # 오픈일이 있으면 오픈일에서 며칠 전후인지로, 없으면 태스크마다 걸린 날짜 수로 저장한다
                 ph, od, cd = _ww_phases(p), p["open_d"], p["close_d"] or p["open_d"]
                 sib = dict(sorted(siblings(p["id"]).items(), key=lambda kv: (kv[1]["created_at"], kv[0])))
                 gap = lambda x, y: (datetime.strptime(x, "%Y-%m-%d") - datetime.strptime(y, "%Y-%m-%d")).days
                 items = []
                 for t in sib.values():
-                    base = "close" if t["due"] and t["due"] >= cd and cd > od else "open"
+                    due = "" if t["due"] == "ASAP" else t["due"]
+                    base = "close" if od and due and due >= cd and cd > od else "open"
                     items.append({"k": t["id"], "ph": ph.index(t["phase"]) if t["phase"] in ph else 0, "name": t["name"],
-                                  "part": "", "lead": t["lead"], "base": base, "brief": t["brief"],
-                                  "off": gap(t["due"], cd if base == "close" else od) if t["due"] else None,
+                                  "part": "", "lead": t["lead"], "base": base, "brief": t["brief"], "asap": t["due"] == "ASAP",
+                                  "off": gap(due, cd if base == "close" else od) if od and due else None,
+                                  "dur": gap(due, t["start_d"]) + 1 if not od and due and t["start_d"] else None,
                                   "st": 0 if base == "close" and t["start_d"] == od else None,   # 오픈 당일 시작
                                   "prev": [x for x in _ww_list(t["prev"]) if x in sib],
-                                  "appr": t["need_appr"] == "Y", "file": t["need_file"] == "Y"})
+                                  "appr": t["need_appr"] == "Y", "apr": t["apr"] or "",
+                                  "file": t["need_file"] == "Y", "out": t["out"] or ""})
                 _ww_insert(conn, "ww_templates", {
                     "id": n, "name": name, "deleted": "N", "created_by": me, "created_at": now,
-                    "body": json.dumps({"cat": p["cat"], "phases": ph, "items": items}, ensure_ascii=False)})
+                    "body": json.dumps({"cat": p["cat"], "basis": "open" if od else "start", "phases": ph, "items": items},
+                                       ensure_ascii=False)})
                 detail = name
             elif op == "p_edit":
                 s, e, o, c = dates()
                 old = _ww_phases(p)
+                # 퇴사 등으로 비활성화된 사람이 이미 지정돼 있으면 그대로 두는 것은 허용
+                po = p["po"] if ev.get("po") == p["po"] else user(ev.get("po"), "책임자", True)
+                spo = p["spo"] or "" if (ev.get("spo") or "") == (p["spo"] or "") else user(ev.get("spo"), "서브책임자")
+                if (po, spo) != (p["po"], p["spo"] or "") and not owner(p):
+                    raise _WWError("책임자와 서브책임자는 책임자나 팀장만 바꿀 수 있어요.")
+                if spo and spo == po:
+                    raise _WWError("책임자와 서브책임자는 서로 다른 사람으로 골라주세요.")
                 if [str(x) for x in (ev.get("base") or [])] != old:
                     raise _WWError("다른 분이 방금 스텝을 바꿨어요. 화면을 닫고 다시 열어주세요.")
                 ph = [(str(x.get("old") or ""), _ww_txt(x.get("name"), 40, "스텝 이름", True))
@@ -14134,19 +14276,17 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                 q = conn.execute(text('UPDATE "ww_projects" SET "phases"=:x,"open_d"=:o,"close_d"=:c,"members"=:m '
                                       'WHERE "id"=:i AND "phases"=:old'),
                                  {"x": json.dumps([x[1] for x in ph], ensure_ascii=False), "o": o, "c": c, "i": ref,
-                                  "old": p["phases"], "m": members(ev.get("po"), ev.get("approver"), *busy)})
+                                  "old": p["phases"], "m": members(po, spo, *busy)})
                 if q.rowcount != 1:
                     raise _WWError("다른 분이 방금 스텝을 바꿨어요. 화면을 닫고 다시 열어주세요.")
                 detail = _ww_txt(ev.get("name"), 80, "프로젝트명", True)
                 conn.execute(text('UPDATE "ww_projects" SET "name"=:n,"cat"=:c,"start_d"=:s,"end_d"=:e,'
-                                  '"po"=:po,"approver"=:a,"hyp"=:h WHERE "id"=:i'),
-                             {"n": detail, "c": ev.get("cat") if ev.get("cat") in _WW_CATS else p["cat"],
-                              "s": s, "e": e, "i": ref, "h": _ww_txt(ev.get("hyp"), 500, "가설"),
-                              # 퇴사 등으로 비활성화된 사람이 이미 지정돼 있으면 그대로 두는 것은 허용
-                              "po": p["po"] if ev.get("po") == p["po"] else user(ev.get("po"), "책임자", True),
-                              "a": p["approver"] if ev.get("approver") == p["approver"]
-                              else user(ev.get("approver"), "승인자", True)})
+                                  '"po"=:po,"spo"=:sp,"hyp"=:h,"goal"=:g WHERE "id"=:i'),
+                             {"n": detail, "c": cat(p["cat"]), "s": s, "e": e, "i": ref, "po": po, "sp": spo,
+                              "h": _ww_txt(ev.get("hyp"), 500, "가설"), "g": _ww_goal(ev.get("goal"))})
             elif op == "p_archive":
+                if not owner(p):
+                    raise _WWError("프로젝트 보관은 책임자와 팀장만 할 수 있어요.")
                 detail = "Y" if ev.get("on") else "N"
                 conn.execute(text('UPDATE "ww_projects" SET "archived"=:a WHERE "id"=:i'), {"a": detail, "i": ref})
             else:
@@ -14181,19 +14321,91 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                 raise _WWError("파트 설정은 관리자만 바꿀 수 있어요.")
             ref = user(ev.get("u"), "계정", True)
             part, title = str(ev.get("part") or ""), str(ev.get("title") or "")
-            if part not in [""] + _WW_PARTS or title not in _WW_TITLES:
-                raise _WWError("파트와 직위를 다시 골라주세요.")
-            detail = f"{part} / {title}"
+            rank = str(ev.get("rank") or "")
+            if part not in [""] + _WW_PARTS or title not in _WW_TITLES or rank not in _WW_RANKS:
+                raise _WWError("직급, 파트, 직위를 다시 골라주세요.")
+            detail = f"{part} / {title} / {rank}"
             conn.execute(text('DELETE FROM "ww_people" WHERE "id"=:i'), {"i": ref})
-            _ww_insert(conn, "ww_people", {"id": ref, "part": part, "title": title, "updated_by": me, "updated_at": now})
-        elif op == "tpl_del":
-            r = _ww_rows(conn, 'SELECT * FROM "ww_templates" WHERE "id"=:i', i=str(ev.get("id") or ""))
-            if not r:
-                raise _WWError("템플릿을 찾지 못했어요. 새로고침해 주세요.")
-            if not (is_admin or r[0]["created_by"] == me):
-                raise _WWError("템플릿은 만든 사람과 관리자만 지울 수 있어요.")
-            ref, detail = r[0]["id"], r[0]["name"]
-            conn.execute(text('UPDATE "ww_templates" SET "deleted"=\'Y\' WHERE "id"=:i'), {"i": ref})
+            _ww_insert(conn, "ww_people", {"id": ref, "part": part, "title": title, "rank": rank,
+                                            "updated_by": me, "updated_at": now})
+        elif op == "cats":   # 프로젝트 유형 목록(팀 공용)
+            if not lead_up:
+                raise _WWError("유형은 팀장과 파트리더만 고칠 수 있어요.")
+            old = _ww_cats(conn)
+            if [str(x) for x in (ev.get("base") or [])] != old:
+                raise _WWError("그사이 다른 분이 유형을 고쳤어요. 닫고 다시 열어주세요.")
+            L = [(str(x.get("old") or ""), _ww_txt(x.get("name"), 20, "유형 이름", True))
+                 for x in (ev.get("list") or [])[:15] if isinstance(x, dict)]
+            if not L:
+                raise _WWError("유형은 하나 이상 있어야 해요.")
+            if len({x[1] for x in L}) != len(L):
+                raise _WWError("같은 이름의 유형이 있어요. 서로 다르게 적어주세요.")
+            to = {a: b for a, b in L if a in old and a != b}
+            for r in (_ww_rows(conn, 'SELECT "id","cat" FROM "ww_projects"') if to else []):
+                if r["cat"] in to:
+                    conn.execute(text('UPDATE "ww_projects" SET "cat"=:c WHERE "id"=:i'), {"c": to[r["cat"]], "i": r["id"]})
+            for r in (_ww_rows(conn, 'SELECT "id","body" FROM "ww_templates"') if to else []):
+                b = _ww_json(r["body"], {})
+                if b.get("cat") in to:
+                    conn.execute(text('UPDATE "ww_templates" SET "body"=:b WHERE "id"=:i'),
+                                 {"b": json.dumps({**b, "cat": to[b["cat"]]}, ensure_ascii=False), "i": r["id"]})
+            ref, detail = "cats", ", ".join(x[1] for x in L)
+            conn.execute(text('DELETE FROM "ww_settings" WHERE "id"=\'cats\''))
+            _ww_insert(conn, "ww_settings", {"id": "cats", "body": json.dumps([x[1] for x in L], ensure_ascii=False),
+                                             "updated_by": me, "updated_at": now})
+        elif op == "tpl_put":   # 템플릿 새로 만들기·고치기. 태스크 없이 스텝만 있어도 된다
+            ref = _ww_txt(ev.get("id"), 64, "번호", True)
+            detail = _ww_txt(ev.get("name"), 60, "템플릿 이름", True)
+            old = _ww_rows(conn, 'SELECT "id","body" FROM "ww_templates" WHERE "id"=:i', i=ref)
+            if old:
+                tpl_mine()
+            tpl_free(detail, ref)
+            ph = [_ww_txt(x, 40, "스텝 이름", True) for x in (ev.get("phases") or [])[:20]]
+            if not ph:
+                raise _WWError("스텝을 하나 이상 넣어주세요.")
+            if len(set(ph)) != len(ph):
+                raise _WWError("스텝 이름이 겹쳐요. 서로 다르게 적어주세요.")
+            raw = [x for x in (ev.get("items") or []) if isinstance(x, dict)]
+            if len(raw) > 80:
+                raise _WWError("태스크는 80개까지 넣을 수 있어요.")
+            keys = {str(x.get("k")) for x in raw}
+            if len(keys) != len(raw):
+                raise _WWError("태스크 번호가 겹쳐요. 화면을 새로고침해 주세요.")
+            num = lambda v, lo, hi: v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else None
+            items = []
+            for x in raw:
+                if num(x.get("ph"), 0, len(ph) - 1) is None:
+                    raise _WWError("태스크의 스텝을 확인해 주세요.")
+                k = _ww_txt(x.get("k"), 64, "번호", True)
+                items.append({
+                    "k": k, "ph": x["ph"], "name": _ww_txt(x.get("name"), 120, "태스크 이름", True),
+                    "part": x.get("part") if x.get("part") in _WW_PARTS else "",
+                    "lead": x.get("lead") if x.get("lead") in active else "", "asap": bool(x.get("asap")),
+                    "dur": num(x.get("dur"), 1, 365), "off": num(x.get("off"), -365, 365), "st": num(x.get("st"), -365, 365),
+                    "base": "close" if x.get("base") == "close" else "open",
+                    "prev": [str(i) for i in dict.fromkeys(x.get("prev") or []) if str(i) in keys and str(i) != k],
+                    "appr": bool(x.get("appr")), "apr": x.get("apr") if x.get("appr") and x.get("apr") in active else "",
+                    "file": bool(x.get("file")), "out": _ww_txt(x.get("out"), 200, "산출물 이름") if x.get("file") else "",
+                    "brief": _ww_txt(x.get("brief"), 5000, "요청사항")})
+            if _ww_loop({x["k"]: x["prev"] for x in items}):
+                raise _WWError("앞 업무 연결이 서로를 기다리고 있어요. 연결을 확인해 주세요.")
+            body = json.dumps({"cat": cat(_ww_json(old[0]["body"], {}).get("cat") or "" if old else ""),
+                               "basis": "start" if ev.get("basis") == "start" else "open", "phases": ph, "items": items},
+                              ensure_ascii=False)
+            if old:
+                conn.execute(text('UPDATE "ww_templates" SET "name"=:n,"body"=:b WHERE "id"=:i'),
+                             {"n": detail, "b": body, "i": ref})
+            else:
+                _ww_insert(conn, "ww_templates", {"id": ref, "name": detail, "body": body, "deleted": "N",
+                                                  "created_by": me, "created_at": now})
+        elif op in ("tpl_name", "tpl_del"):
+            r = tpl_mine(); ref, detail = r["id"], r["name"]
+            if op == "tpl_name":
+                detail = _ww_txt(ev.get("name"), 60, "템플릿 이름", True)
+                tpl_free(detail, ref)
+                conn.execute(text('UPDATE "ww_templates" SET "name"=:n WHERE "id"=:i'), {"n": detail, "i": ref})
+            else:
+                conn.execute(text('UPDATE "ww_templates" SET "deleted"=\'Y\' WHERE "id"=:i'), {"i": ref})
         else:   # ── 여기부터는 태스크 1건에 대한 동작 ──
             r = _ww_rows(conn, 'SELECT * FROM "ww_tasks" WHERE "id"=:i AND "deleted"<>\'Y\'',
                          i=str(ev.get("tid") or ""))
@@ -14206,8 +14418,12 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                 p = {"po": t["requester"], "approver": t["requester"]}   # 단건 업무는 요청자가 책임자이자 승인자
             else:
                 raise _WWError("태스크를 찾지 못했어요. 다른 분이 지웠을 수 있어요.")
-            mgr = manager(p)
+            mgr, own = manager(p), owner(p)
             mine = me in (t["lead"], t["sub"])
+            ext = _ww_json(t["ext"], {})
+            # 서브책임자는 자기가 맡은 태스크의 마감을 스스로 바꾸지 못한다(책임자에게 연장 요청)
+            tied = mine and not own and bool(p.get("spo")) and me == p["spo"]
+            can = mgr or me == t["created_by"]
             sib = siblings(t["pid"])
             after = [x for x in sib.values() if t["id"] in _ww_list(x["prev"])]   # 이 업무를 기다리는 다음 업무
 
@@ -14219,9 +14435,8 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
 
             def crosses():
                 """다른 파트로 넘어가는 업무인가(파트 설정이 된 사람끼리만 비교)."""
-                pp = _ww_people(conn)
-                mypart = pp.get(t["lead"], ("", ""))[0]
-                return any(q and mypart and q != mypart for q in (pp.get(x["lead"], ("", ""))[0] for x in after))
+                mypart = people.get(t["lead"], ("", ""))[0]
+                return any(q and mypart and q != mypart for q in (people.get(x["lead"], ("", ""))[0] for x in after))
 
             def move(old, new, **extra):
                 """상태 변경 — 그 사이 다른 사람이 바꿨으면 덮어쓰지 않고 알려준다."""
@@ -14238,11 +14453,20 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
             def comment(body):
                 _ww_insert(conn, "ww_comments", {"id": n, "tid": t["id"], "who": me, "body": body, "created_at": now})
 
+            def dl(v):
+                """코멘트에 적을 마감 표시."""
+                return v if v == "ASAP" else f"{int(v[5:7])}.{int(v[8:])}" if v else "미정"
+
+            def slip(due):
+                """마감을 미룬 것으로 기록: 횟수 +1, 처리된 연장 요청은 비운다."""
+                conn.execute(text('UPDATE "ww_tasks" SET "due"=:d,"slip"=:s,"ext"=\'\' WHERE "id"=:i'),
+                             {"d": due, "s": str(int(t["slip"] or 0) + 1), "i": t["id"]})
+
             if op == "t_edit":
                 f = str(ev.get("field") or "")
                 v = ev.get("value")
-                if not (mgr or me == t["created_by"]):
-                    raise _WWError("태스크 내용은 책임자, 승인자, 관리자, 만든 사람만 바꿀 수 있어요.")
+                if not can:
+                    raise _WWError("태스크 내용은 책임자, 서브책임자, 팀장, 만든 사람만 바꿀 수 있어요.")
                 if f == "requester":
                     v = user(v, "요청자", True)
                 elif f == "lead" and not v and not t["pid"]:
@@ -14251,11 +14475,25 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                     v = _ww_txt(v, 120, "태스크 이름", True)
                 elif f == "brief":
                     v = _ww_txt(v, 5000, "요청사항")
+                elif f == "out":
+                    v = _ww_txt(v, 200, "산출물 이름")
+                elif f == "apr":
+                    if not own or not t["pid"]:
+                        raise _WWError("승인할 사람은 책임자와 팀장만 바꿀 수 있어요.")
+                    v = user(v, "승인할 사람", True)
                 elif f in ("start", "due"):
-                    v = _ww_day(v, "시작일" if f == "start" else "종료일")
+                    v = _ww_day(v, "시작일") if f == "start" else _ww_due(v)
                     a, b = (v, t["due"]) if f == "start" else (t["start_d"], v)
-                    if a and b and b < a:
+                    if a and b and b != "ASAP" and b < a:
                         raise _WWError("종료일이 시작일보다 빨라요. 두 날짜를 확인해 주세요.")
+                    if f == "due" and t["due"] and t["status"] != "완료":
+                        if tied:
+                            raise _WWError("자기가 맡은 태스크의 마감은 책임자에게 연장을 요청해 주세요.")
+                        # 뒤로 미루거나 지우거나, 이미 지난 마감을 ASAP로 바꾸면 이유를 남긴다
+                        if (t["due"] < now[:10]) if v == "ASAP" else (not v or t["due"] != "ASAP" and v > t["due"]):
+                            why = _ww_txt(ev.get("why"), 500, "미루는 이유", True)
+                            comment(f"마감 변경 {dl(t['due'])} → {dl(v)} · 이유: {why}")
+                            slip(v)
                     f = "start_d" if f == "start" else f
                 elif f in ("lead", "sub"):
                     v = user(v, "담당자")
@@ -14271,17 +14509,49 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                     conn.execute(text('UPDATE "ww_tasks" SET "seen_at"=:u WHERE "id"=:i'), {"u": now, "i": t["id"]})
                 elif f in ("need_appr", "need_file"):
                     v = "Y" if v else "N"
-                    if v == "N" and not mgr:
-                        raise _WWError("완료 조건은 책임자, 승인자, 관리자만 끌 수 있어요.")
+                    if v == "N" and not (own if f == "need_appr" else mgr):
+                        raise _WWError("승인 조건은 책임자와 팀장만 끌 수 있어요." if f == "need_appr"
+                                       else "산출물 조건은 책임자, 서브책임자, 팀장만 끌 수 있어요.")
                 else:
                     raise _WWError("바꿀 수 없는 항목이에요.")
                 conn.execute(text(f'UPDATE "ww_tasks" SET "{f}"=:v WHERE "id"=:i'), {"v": v, "i": t["id"]})
-                if f in ("lead", "sub") and t["pid"]:
+                if f in ("lead", "sub", "apr") and t["pid"]:
                     join(p, v)
                 detail = f"{f}: {t[f]} → {v}"[:500]
+            elif op == "ext":   # 담당자의 마감 연장 요청
+                if not mine:
+                    raise _WWError("마감 연장은 담당자가 요청할 수 있어요.")
+                if t["status"] == "완료" or not t["due"] or t["due"] == "ASAP":
+                    raise _WWError("마감일이 있는, 끝나지 않은 업무만 요청할 수 있어요.")
+                to = _ww_day(ev.get("to"), "새 마감일", True)
+                if to <= t["due"]:
+                    raise _WWError("지금 마감일보다 뒤의 날짜를 골라주세요.")
+                detail = _ww_txt(ev.get("why"), 500, "이유", True)
+                conn.execute(text('UPDATE "ww_tasks" SET "ext"=:e WHERE "id"=:i'), {"i": t["id"], "e": json.dumps(
+                    {"to": to, "why": detail, "who": me, "at": now[:16]}, ensure_ascii=False)})
+                comment(f"마감 연장 요청 {dl(t['due'])} → {dl(to)} · 이유: {detail}")
+            elif op in ("ext_ok", "ext_no", "ext_x"):
+                if not ext or t["status"] == "완료":
+                    raise _WWError("이미 처리된 요청이에요.")
+                if op == "ext_x":
+                    if me != ext.get("who"):
+                        raise _WWError("요청한 사람만 취소할 수 있어요.")
+                elif tied and ext.get("who") == me:
+                    raise _WWError("자기가 보낸 연장 요청은 책임자가 답해야 해요.")
+                elif not can:
+                    raise _WWError("마감일을 바꿀 수 있는 사람만 처리할 수 있어요.")
+                q = conn.execute(text('UPDATE "ww_tasks" SET "ext"=\'\' WHERE "id"=:i AND "ext"=:e'), {"i": t["id"], "e": t["ext"]})
+                if q.rowcount != 1:   # 책임자와 서브책임자가 동시에 답한 경우
+                    raise _WWError("이미 처리된 요청이에요.")
+                if op == "ext_ok":
+                    comment(f"마감 연장 수락 {dl(t['due'])} → {dl(ext['to'])}")
+                    slip(ext["to"])
+                elif op == "ext_no":
+                    detail = _ww_txt(ev.get("why"), 500, "거절하는 이유", True)
+                    comment("마감 연장 거절 · 이유: " + detail)
             elif op == "t_del":
-                if not (mgr or me == t["created_by"]):
-                    raise _WWError("태스크는 책임자, 승인자, 관리자, 만든 사람만 지울 수 있어요.")
+                if not can:
+                    raise _WWError("태스크는 책임자, 서브책임자, 팀장, 만든 사람만 지울 수 있어요.")
                 conn.execute(text('UPDATE "ww_tasks" SET "deleted"=\'Y\' WHERE "id"=:i'), {"i": t["id"]})
                 for x in after:   # 가운데 업무를 지우면 그 앞 업무를 다음 업무에 바로 이어 준다
                     v = []
@@ -14298,7 +14568,7 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                     raise _WWError("링크는 https:// 로 시작하는 주소로 넣어주세요.")
                 kind = "out" if ev.get("kind") == "out" else "ref"
                 if kind == "out" and not (mine or mgr):
-                    raise _WWError("산출물은 담당자와 책임자, 승인자, 관리자만 올릴 수 있어요.")
+                    raise _WWError("산출물은 담당자와 책임자, 서브책임자, 팀장만 올릴 수 있어요.")
                 _ww_insert(conn, "ww_links", {"id": n, "tid": t["id"], "kind": kind, "url": url, "who": me,
                                               "title": _ww_txt(ev.get("title"), 120, "링크 이름") or url[:120],
                                               "created_at": now})
@@ -14308,7 +14578,7 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                              l=str(ev.get("lid") or ""), t=t["id"])
                 if l:
                     if not (mgr or l[0]["who"] == me):
-                        raise _WWError("링크는 올린 사람과 책임자, 승인자, 관리자만 지울 수 있어요.")
+                        raise _WWError("링크는 올린 사람과 책임자, 서브책임자, 팀장만 지울 수 있어요.")
                     conn.execute(text('DELETE FROM "ww_links" WHERE "id"=:l'), {"l": l[0]["id"]})
                     detail = l[0]["url"][:500]
             elif op in ("start", "finish", "block", "unblock", "reopen", "seen", "back"):
@@ -14346,11 +14616,11 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
                     ready()
                     if (t["need_file"] == "Y" or crosses()) and not _ww_rows(
                             conn, 'SELECT "id" FROM "ww_links" WHERE "tid"=:t AND "kind"=\'out\'', t=t["id"]):
-                        raise _WWError("산출물 링크를 먼저 올려주세요. 올리면 바로 완료할 수 있어요.")
+                        raise _WWError("산출물 링크를 먼저 올려주세요" + (f": {t['out']}" if t["out"] else ". 올리면 바로 완료할 수 있어요."))
                     move("진행", "승인대기" if t["need_appr"] == "Y" else "완료")
             elif op in ("approve", "reject"):
-                if me != p["approver"]:
-                    raise _WWError("승인자만 처리할 수 있어요.")
+                if me != (t["pid"] and t["apr"] or p["approver"]):
+                    raise _WWError("승인할 사람만 처리할 수 있어요.")
                 if op == "approve":
                     ready()
                     move("승인대기", "완료")
@@ -14366,17 +14636,17 @@ def _ww_apply(ev, me, is_admin, active, scope=frozenset()):
 
 def _ww_span(p, ts):
     """프로젝트 기간 = 하위 태스크의 가장 빠른 시작일 ~ 가장 늦은 종료일. 날짜가 없는 태스크가 있으면 저장된 기간으로 보충."""
-    a, b = [t["start"] for t in ts if t["start"]], [t["due"] for t in ts if t["due"]]
+    a, b = [t["start"] for t in ts if t["start"]], [t["due"] for t in ts if t["due"] and t["due"] != "ASAP"]
     if not a or len(a) < len(ts):
         a.append(p["start_d"])
     a, b = min(a), max(b) if b else p["end_d"]
     return {"start": a, "end": max(a, b)}
 
 
-def _ww_load(me, is_admin, scope=frozenset()):
-    """화면에 보낼 데이터. 표가 작아서 통째로 읽는다(보관한 프로젝트는 이름만)."""
-    import json
+def _ww_load(me, is_admin, scope=frozenset(), chief=""):
+    """화면에 보낼 데이터. 표가 작아서 통째로 읽는다(보관한 프로젝트는 이름만). chief = 팀장 계정(기본 템플릿을 만든 사람으로 표시)."""
     with get_engine().connect() as conn:
+        boss = is_admin or _ww_people(conn).get(me, ("", ""))[1] == "팀장"
         ps = _ww_rows(conn, 'SELECT * FROM "ww_projects" ORDER BY "start_d","created_at","id"')
         tp = _ww_rows(conn, 'SELECT * FROM "ww_templates" WHERE "deleted"<>\'Y\' ORDER BY "created_at","id"')
         live = 'SELECT "id" FROM "ww_projects" WHERE "archived"<>\'Y\''
@@ -14394,57 +14664,65 @@ def _ww_load(me, is_admin, scope=frozenset()):
             continue
         by_t.setdefault(t["pid"], []).append({
             **{k: t[k] or "" for k in ("id", "phase", "name", "lead", "sub", "due", "status", "block", "brief",
-                                       "created_by", "requester", "updated_at", "done_at", "seen_at")},
+                                       "created_by", "requester", "updated_at", "done_at", "seen_at", "out", "apr")},
+            "slip": int(t["slip"] or 0), "ext": _ww_json(t["ext"], {}) or None,
             "prev": _ww_list(t["prev"]), "start": t["start_d"] or "",
             "appr": t["need_appr"] == "Y", "file": t["need_file"] == "Y",
             "cm": by_c.get(t["id"], []), "links": by_l.get(t["id"], [])})
     projects, archived = [], []
     for p in ps:
-        mgr = is_admin or me in (p["po"], p["approver"])
+        own = boss or me in (p["po"], p["approver"])
+        mgr = own or bool(p["spo"]) and me == p["spo"]
         if p["archived"] == "Y":
-            archived.append({"id": p["id"], "name": p["name"], "mgr": mgr})
+            archived.append({"id": p["id"], "name": p["name"], "mgr": mgr, "own": own})
             continue
-        projects.append({**{k: p[k] or "" for k in ("id", "name", "cat", "po", "approver", "hyp")},
+        projects.append({**{k: p[k] or "" for k in ("id", "name", "cat", "po", "spo", "approver", "hyp")}, "goal": _ww_json(p["goal"], {}),
                          "open": p["open_d"] or "", "close": p["close_d"] or "", "members": list(dict.fromkeys(
-                             _ww_list(p["members"]) + [p["po"], p["approver"]]
-                             + [w for t in by_t.get(p["id"], []) if t["status"] != "완료" for w in (t["lead"], t["sub"]) if w])),
-                         **_ww_span(p, by_t.get(p["id"], [])), "phases": _ww_phases(p), "mgr": mgr,
+                             w for w in _ww_list(p["members"]) + [p["po"], p["spo"]]
+                             + [w for t in by_t.get(p["id"], []) if t["status"] != "완료"
+                                for w in (t["lead"], t["sub"], (t["apr"] or p["approver"]) if t["appr"] else "")] if w)),
+                         **_ww_span(p, by_t.get(p["id"], [])), "phases": _ww_phases(p), "mgr": mgr, "own": own,
                          "tasks": by_t.get(p["id"], [])})
-    tpls = _ww_builtin()
+    tpls = []
     for x in tp:
-        try:
-            tpls.append({**json.loads(x["body"]), "id": x["id"], "name": x["name"], "builtin": False,
-                         "mgr": is_admin or x["created_by"] == me})
-        except Exception:
-            continue
+        b = _ww_json(x["body"], {})
+        if b.get("phases"):
+            tpls.append({"items": [], **b, "id": x["id"], "name": x["name"], "builtin": False,
+                         "by": x["created_by"] or chief, "mgr": boss or x["created_by"] == me})
     return projects, archived, by_t.get("", []), tpls
 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _ww_counts():
-    """사이드바 알림용: {계정: [시작 가능, 승인 필요]}. 1분에 한 번만 DB를 읽는다."""
+    """사이드바 알림용: {계정: [시작 가능, 승인 필요, 연장 요청]}. 1분에 한 번만 DB를 읽는다."""
     _ww_ensure_tables(_WW_SCHEMA)
     with get_engine().connect() as conn:
-        ap = {r["id"]: r["approver"] for r in _ww_rows(
-            conn, 'SELECT "id","approver" FROM "ww_projects" WHERE "archived"<>\'Y\'')}
-        ts = _ww_rows(conn, 'SELECT "id","pid","lead","sub","status","prev","requester" FROM "ww_tasks" '
+        pj = {r["id"]: r for r in _ww_rows(
+            conn, 'SELECT "id","approver","po","spo" FROM "ww_projects" WHERE "archived"<>\'Y\'')}
+        ts = _ww_rows(conn, 'SELECT "id","pid","lead","sub","status","prev","requester","apr","ext" FROM "ww_tasks" '
                             'WHERE "deleted"<>\'Y\'')
-    ts = {t["id"]: t for t in ts if not t["pid"] or t["pid"] in ap}
+    ts = {t["id"]: t for t in ts if not t["pid"] or t["pid"] in pj}
     n = {}
     for t in ts.values():
+        p = pj.get(t["pid"]) or {"approver": t["requester"], "po": t["requester"], "spo": ""}
         if t["status"] == "승인대기":
-            n.setdefault(ap.get(t["pid"]) or t["requester"], [0, 0])[1] += 1
+            n.setdefault(t["pid"] and t["apr"] or p["approver"], [0, 0, 0])[1] += 1
         elif t["status"] == "대기" and any(i in ts for i in _ww_list(t["prev"])) and not _ww_wait(t, ts):
             for w in {t["lead"], t["sub"]} - {"", None}:
-                n.setdefault(w, [0, 0])[0] += 1
+                n.setdefault(w, [0, 0, 0])[0] += 1
+        ext = _ww_json(t["ext"], {})
+        if ext and t["status"] != "완료":
+            for w in {p["po"], p["spo"] if p["spo"] != ext.get("who") else ""} - {"", None}:
+                n.setdefault(w, [0, 0, 0])[2] += 1
     return n
 
 
 def _ww_notice():
     """다른 메뉴를 보고 있어도 내 차례가 된 일을 알 수 있게 사이드바에 한 줄로 알린다."""
     try:
-        a, b = _ww_counts().get(st.session_state.get("auth_user", ""), [0, 0])
-        msg = " · ".join(x for x in (f"시작 가능 {a}건" if a else "", f"승인 필요 {b}건" if b else "") if x)
+        a, b, c = _ww_counts().get(st.session_state.get("auth_user", ""), [0, 0, 0])
+        msg = " · ".join(x for x in (f"시작 가능 {a}건" if a else "", f"승인 필요 {b}건" if b else "",
+                                     f"연장 요청 {c}건" if c else "") if x)
         if msg:
             st.info(f"내 업무: {msg}", icon="🔔")
     except Exception:
@@ -14496,7 +14774,11 @@ def _ww_body():
                 msg = "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."
             res[ev["n"]] = msg
             st.session_state["_ww_seen"] = dict(list({**seen, ev["n"]: msg}.items())[-200:])
-        projects, archived, solo, tpls = _ww_load(me, is_admin, scope)
+        chief = next((u for u in sorted(active) if pp.get(u, ("", ""))[1] == "팀장"), "") or next(
+            (u["username"] for u in users if u["role"] == "admin" and u["username"] in active), "")
+        projects, archived, solo, tpls = _ww_load(me, is_admin, scope, chief)
+        with get_engine().connect() as conn:
+            cats = _ww_cats(conn)
     except Exception as ex:
         st.error("프로젝트 화면을 불러오지 못했어요. 새로고침해도 같으면 아래 내용을 관리자에게 전달해 주세요.")
         st.caption(f"{type(ex).__name__}")
@@ -14504,12 +14786,13 @@ def _ww_body():
     names = [u["display_name"] or u["username"] for u in users]
     team = [{"id": u["username"], "on": u["username"] in active,
              "part": pp.get(u["username"], ("", ""))[0], "title": pp.get(u["username"], ("", ""))[1],
+             "rank": pp.get(u["username"], ("", "", ""))[2],
              "name": nm if names.count(nm) == 1 else f"{nm} ({u['username']})"}   # 동명이인은 ID까지 표시
             for u, nm in zip(users, names)]
     team.sort(key=lambda x: x["name"])
     _ww_component(hashlib.md5(_WW_HTML.encode("utf-8")).hexdigest()[:10])(
         me=me, team=team, admins=[u["username"] for u in users if u["role"] == "admin" and u["username"] in active],
-        cats=_WW_CATS, today=now_kst().strftime("%Y-%m-%d"), projects=projects, archived=archived, solo=solo,
+        cats=cats, today=now_kst().strftime("%Y-%m-%d"), projects=projects, archived=archived, solo=solo,
         scope=sorted(scope), leader=len(scope) > 1, tpls=tpls, parts=_WW_PARTS, titles=_WW_TITLES, admin=is_admin,
         res=res, key="ww_main", default=None)
 
@@ -14567,22 +14850,38 @@ button.row:hover,button.tl:hover{background:#fafafc}
 .lk{border:1px solid #e3e3e8;border-radius:12px;padding:10px 12px;margin-bottom:8px}.lk .t{display:flex;align-items:center;gap:8px;width:100%;font-size:14px;font-weight:600;line-height:1.4}.lk .t span:last-child{min-width:0;overflow-wrap:anywhere}.lk p{margin-top:5px}
 .warnb{font-size:13px;line-height:1.55;color:#8a4500;background:#fff6ea;border-radius:10px;padding:10px 12px;overflow-wrap:anywhere}
 .pick{max-height:230px;overflow-y:auto;border:1px solid #e3e3e8;border-radius:10px;padding:4px 12px}
-.pp{border:1px solid #e3e3e8;border-radius:12px;padding:14px}.pp+.pp{margin-top:12px}
-.ph1{display:flex;gap:6px;align-items:center}.ph1 .f{flex:1;min-width:0;font-weight:600}
+.pp{border:1px solid #d2d2d7;border-radius:14px;overflow:hidden;padding-bottom:2px}.pp+.pp{margin-top:18px}
+.ph1{display:flex;gap:6px 10px;align-items:center;background:#ececf0;padding:9px 10px 10px 14px}.gh{flex:1;min-width:0}.gh .sr0{margin:0 0 0 9px}
+.f.gt{min-height:36px;border-color:transparent;background:transparent;padding:0 8px;font-size:23px;font-weight:800;letter-spacing:-0.035em;line-height:1.3}.f.gt:hover{border-color:#c4c4cb}.f.gt:focus{background:#fff;border-color:#0071e3}.f.gt::placeholder{font-weight:600}
+.fo{display:inline-flex;align-items:center;gap:8px;flex:1 1 230px;min-width:0}.fo.nf{flex-basis:96px}.fo .ck{flex:none}.fo .f{flex:1;min-width:0;min-height:30px;padding:3px 9px;font-size:13px;color:#1d1d1f}
+.ap .f{min-height:30px;width:132px;padding:3px 6px;font-size:13px;color:#1d1d1f}
+.bs{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.bs button{border:1px solid #d2d2d7;border-radius:12px;padding:12px 14px;background:#fff;font-size:13px;line-height:1.5;color:#515154}.bs button b{display:block;margin-bottom:2px;font-size:15px;color:#1d1d1f}.bs button[aria-pressed=true]{border-color:#0071e3;box-shadow:inset 0 0 0 1px #0071e3;background:#f5faff}
+.tc{grid-column:span 2;display:flex;align-items:center;gap:7px;font-size:14px}.tc input.f{width:78px;flex:none}.tc select.f{width:auto;flex:0 1 150px;min-width:0}.tc>span{white-space:nowrap;color:#515154}
+.row.tt{min-height:38px;padding:6px 16px;gap:4px 12px}.tt .grow{line-height:1.38;flex-basis:130px}.tt .chip{height:23px}.tt .dd{padding:1px 9px}.tt .why{margin-top:0}.tt .in{margin-left:8px;font-size:13px;color:#6e6e73}.row.ph0{min-height:40px;padding:7px 16px}
+.hg.top{margin-top:20px;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}@media(max-width:860px){.hg.top{grid-template-columns:minmax(0,1fr)}}.hs{margin-left:10px;font-size:12px;font-weight:500;letter-spacing:-0.01em;color:#6e6e73}
+.ext{display:flex;flex-direction:column;gap:6px;border-radius:10px;background:#f3eefb;padding:10px 12px;font-size:13px;line-height:1.5;color:#424245;overflow-wrap:anywhere}.ext b{color:#4f2a8c;font-size:14px}
+.dw{display:flex;align-items:center;gap:5px}.dw .f{flex:1;min-width:0}.asb{flex:none;min-height:30px;padding:0 8px;border:1px solid #d2d2d7;border-radius:8px;background:#fff;font-size:12px;font-weight:700;color:#6e6e73}.asb:hover{border-color:#c2410c;color:#c2410c}.asb[aria-pressed=true]{background:#c2410c;border-color:#c2410c;color:#fff}
+.f.aso{display:flex;align-items:center;background:#fff4ec;border-color:#f0c9ae;color:#9a3412;font-weight:600;white-space:nowrap}.dd.asap,.chip.as{background:#c2410c;color:#fff}.dc>.dw{display:flex}
+.rule ul{margin:6px 0 0;padding-left:18px;font-size:14px;line-height:1.6}
+.cr{width:100%;display:grid;grid-template-columns:minmax(0,1fr) 72px 56px 30px 64px 68px 30px;gap:0 10px;align-items:center;padding:4px 16px;min-height:42px;font-size:14px;line-height:1.35}.cr+.cr{border-top:1px solid #f0f0f3}button.cr:hover{background:#fafafc}
+.cr b{font-weight:600}.cr small{display:block;font-size:13px;line-height:1.4;color:#6e6e73;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cr>*{min-width:0}.cr>*+*{text-align:right}
+.ch{min-height:32px;padding:6px 16px;font-size:12px;font-weight:600;color:#6e6e73;background:#fafafc}.pg.two{display:flex}.pg.two i{border-radius:0}.pg.two i.w{background:#b4b4bd}.bh{white-space:nowrap;font-weight:500}.bh i{display:inline-block;width:8px;height:8px;border-radius:2px;background:#1d1d1f;margin-right:3px}.bh i.w{background:#b4b4bd;margin-left:4px}.cn{font-weight:700;font-variant-numeric:tabular-nums}.cn.z{color:#a1a1a6;font-weight:500}.cn.rd{color:#b3261e}
+.tn .pdn,.pdn{color:#0062c4;font-weight:600}
+@media(max-width:560px){.cr{grid-template-columns:minmax(0,1fr) 36px 26px 40px 32px 26px;gap:0 6px;padding:6px 12px}.pg.two,.bh{display:none}.ch{line-height:1.25}}
+.wait{min-height:30px;max-width:100%;padding:0 8px;border-radius:8px;font-size:13px;font-weight:600;color:#0062c4;overflow-wrap:anywhere}.wait:hover{background:#f0f6ff}.wait.no1{color:#a3231b}
 .ic{width:36px;height:40px;flex:none;border-radius:8px;text-align:center;font-size:15px;color:#515154}.ic:hover:not(:disabled){background:#f0f0f3}
-.ti{border-top:1px solid #f0f0f3;margin-top:12px;padding-top:12px}
+.ti{border-top:1px solid #ededf1;margin:0 14px;padding:6px 0 5px}.ti .tg .f{min-height:36px;padding:5px 10px}.ti .tg .f.a{font-weight:600}.ti .ic{height:34px}
 .no{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#f0f0f3;color:#424245;font-size:13px;font-weight:700;flex:none}.no.w{width:auto;min-width:34px;padding:0 7px;border-radius:980px}
-.st{display:inline-flex;align-items:center;height:28px;padding:0 11px;border-radius:8px;background:#1d1d1f;color:#fff;font-size:13px;font-weight:700;white-space:nowrap;flex:none;margin-right:8px;letter-spacing:-0.01em}.ph1 .st{height:40px;margin-right:2px}
+.st{display:inline-flex;align-items:center;height:28px;padding:0 11px;border-radius:8px;background:#1d1d1f;color:#fff;font-size:13px;font-weight:700;white-space:nowrap;flex:none;margin-right:8px;letter-spacing:-0.01em}.ph1 .st{height:34px;margin:0;padding:0 12px;font-size:15px;font-weight:800}
 .fn{color:#6e6e73;font-weight:700;margin-right:5px}
 .sr0{display:flex;flex-wrap:wrap;gap:2px 10px;margin-top:7px;font-size:13px;line-height:1.5;color:#6e6e73}.sr0 b{color:#1d1d1f;font-weight:600}
 .auto{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;background:#f5f5f7;border-radius:10px;padding:11px 14px;font-size:13px;color:#6e6e73}.auto b{font-size:15px;color:#1d1d1f}
-.dep{display:inline-flex;gap:2px;background:#e8e8ed;border-radius:8px;padding:2px}.dep button{min-height:30px;padding:0 11px;border-radius:6px;font-size:13px;font-weight:600;color:#515154;white-space:nowrap}.dep button[aria-pressed=true]{background:#fff;color:#1d1d1f;box-shadow:0 1px 2px rgba(0,0,0,.14)}
-.need{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;margin:4px 0 0 32px;font-size:13px;line-height:1.5;color:#515154;overflow-wrap:anywhere}.need b{font-weight:600;color:#1d1d1f}
+.dep{display:inline-flex;gap:2px;background:#e8e8ed;border-radius:8px;padding:2px}.dep button{min-height:26px;padding:0 10px;border-radius:6px;font-size:13px;font-weight:600;color:#515154;white-space:nowrap}.dep button[aria-pressed=true]{background:#fff;color:#1d1d1f;box-shadow:0 1px 2px rgba(0,0,0,.14)}
 .how{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px 20px;margin-bottom:14px;font-size:13px;line-height:1.5;color:#515154}.how b{display:block;color:#1d1d1f}
-.th0{margin-top:12px;font-size:12px;font-weight:600;color:#6e6e73}.th0+.ti{border-top:0;margin-top:0;padding-top:4px}.dc>span{display:none}.f.ng{border-color:#b3261e}.ic.s{width:30px;height:30px;font-size:13px}.ti .ex{padding-left:32px}
-.tg{display:grid;grid-template-columns:26px minmax(0,2fr) minmax(0,1.1fr) minmax(0,1.05fr) minmax(0,1.05fr) 36px;gap:6px;align-items:center}
-.ex{display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px;margin-top:4px;font-size:13px;color:#6e6e73}.ex .ck{min-height:30px;font-size:13px}.ex .ck input{width:16px;height:16px}
-@media(max-width:700px){.th0{display:none}.th0+.ti{padding-top:12px}.tg{grid-template-columns:26px minmax(0,1fr) minmax(0,1fr) 36px}.tg>.no{order:1}.tg>.a{order:2;grid-column:2/4}.tg>.ic{order:3}.tg>.b{order:4;grid-column:2/4}.tg>.dc{order:5}.tg>.dc:nth-child(4){grid-column:2}.dc>span{display:block;font-size:12px;font-weight:600;color:#6e6e73;margin:2px 0 4px}.dc .f{padding:9px 6px}}
+.th0{margin:7px 14px 0;font-size:12px;font-weight:600;color:#6e6e73}.th0+.ti{border-top:0;padding-top:3px}.dc>span:not(.dw){display:none}.f.ng{border-color:#b3261e}.ord{display:inline-flex;justify-content:flex-end}.ic.s{width:28px;height:30px;font-size:13px}.ti .ex{padding-left:32px}
+.tg{display:grid;grid-template-columns:26px minmax(0,1.8fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.42fr) 84px;gap:6px;align-items:center}
+.ex{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;margin-top:3px;font-size:13px;color:#6e6e73}.ex .ck{min-height:30px;font-size:13px}.ex .ck input{width:16px;height:16px}
+@media(max-width:700px){.f.gt{font-size:21px}.ph1{flex-wrap:wrap;gap:4px 6px;padding:9px 6px 10px 10px}.ph1 .st{margin-right:auto}.gh{order:5;flex-basis:100%}.gh .f.gt{padding:0 2px}.gh .sr0{margin-left:3px}.fo{flex-basis:100%}.th0{display:none}.th0+.ti{padding-top:8px}.tg{grid-template-columns:26px minmax(0,1fr) 40px 84px}.tg>.no{order:1}.tg>.a{order:2;grid-column:2/4}.tg>.ord{order:3}.tg>.b{order:4;grid-column:2/5}.tg>.dc{order:5}.tg>.tc{order:5;grid-column:2/5}.tg>.dc:nth-child(4){grid-column:2}.tg>.dc:nth-child(5){grid-column:3/5}.tg>.dc{align-self:start}.dc>span:not(.dw){display:block;font-size:12px;font-weight:600;color:#6e6e73;margin:2px 0 4px}.dc .f{padding:9px 6px}.dc .dw{flex-wrap:wrap}.dc .dw .f{flex-basis:100%}}
 .dd{display:inline-flex;align-items:center;padding:3px 10px;border-radius:980px;font-size:12px;font-weight:600;white-space:nowrap;flex:none;background:#f0f0f3;color:#515154}
 .dd.warn{background:#fff1df;color:#8a4500}.dd.late{background:#fdeceb;color:#a3231b}.dd.ok{background:#e6f4ea;color:#1d6b38}
 .fl{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:980px;font-size:11px;font-weight:600;white-space:nowrap}
@@ -14626,6 +14925,7 @@ tbody tr:last-child>*{border-bottom:0}
 textarea.f{resize:vertical;line-height:1.6;display:block}
 .g2{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
 .pill{min-height:38px;border:1px solid #d2d2d7;background:#fff;border-radius:980px;padding:0 14px;font-size:13px;font-weight:600;color:#515154}
+.pill.dash{border-style:dashed;color:#0066cc}
 .pill[aria-pressed=true]{background:#1d1d1f;border-color:#1d1d1f;color:#fff}
 .form{padding:22px;display:flex;flex-direction:column;gap:20px;overflow:visible}
 .er{font-size:13px;font-weight:600;line-height:1.5;color:#b3261e}
@@ -14643,16 +14943,45 @@ textarea.ttl:hover{border-color:#d2d2d7}
 .ln{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;line-height:1.45;padding:3px 0}.ln a{overflow-wrap:anywhere}
 .cm{padding:9px 0;font-size:14px;line-height:1.55}.cm small{display:block;font-size:13px;color:#6e6e73}.cm small b{color:#1d1d1f}
 .talk{font-size:13px;line-height:1.5;color:#8a4500;background:#fff6ea;border-radius:10px;padding:10px 12px;margin:8px 0}
+.only{margin:0 0 12px;padding:10px 14px;border-radius:10px;background:#fff6d6;color:#3d2e00;font-size:15px;font-weight:600}
+.pop{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);max-height:calc(100% - 24px);overflow-y:auto;width:min(420px,calc(100% - 32px));background:#fff;border-radius:16px;z-index:10;padding:22px;display:flex;flex-direction:column;gap:14px;box-shadow:0 16px 48px rgba(0,0,0,.24)}
+.pos{border:1px solid #e3e3e8;border-radius:12px;padding:12px 14px}.pos>b{display:block;font-size:15px;margin-bottom:8px}.por{display:flex;align-items:center;gap:8px}.por .f{flex:1;min-width:0}.por .b1{flex:none}
+.lbr{display:flex;align-items:baseline;gap:10px}.lbr .lb{flex:none}.lnk{background:none;border:0;padding:8px 4px;margin:-10px 0 -8px;line-height:1;font-size:14px;font-weight:600;color:#0066cc;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.pop.pw{width:min(560px,calc(100% - 32px))}.pws{margin:0;font-size:15px;font-weight:600}
+.pwt{width:100%;min-width:0;table-layout:fixed;border-collapse:collapse;font-size:15px}.pwt th,.pwt td{padding:10px 6px;border-top:1px solid #ededf1;text-align:center;vertical-align:middle}.pwt thead th{border-top:0;font-size:14px;font-weight:700}.pwt th:first-child{text-align:left;font-weight:500}.pwt thead th:first-child{font-weight:700}.pwt small{display:block;font-size:12px;font-weight:500;color:#6e6e73}.pwt th:nth-child(2),.pwt td:nth-child(2){width:72px}.pwt th:nth-child(3),.pwt td:nth-child(3){width:118px}
+.yy{font-size:19px;font-weight:800;color:#1f7a3f}.nn{font-size:17px;font-weight:800;color:#c0271c}
+.nmb{display:flex;border:2px solid #1d1d1f;border-radius:12px;background:#fff}.nmb:focus-within{box-shadow:0 0 0 2px #fff,0 0 0 4px #0071e3}
+.nmb .f.nf0{flex:1;min-width:0;border:0;min-height:60px;background:transparent;outline:0;box-shadow:none}
+.cts{flex:none;max-width:220px;border:0;border-left:1px solid #d2d2d7;border-radius:0 10px 10px 0;background:#f5f5f7;padding:0 14px;font-size:15px;font-weight:600;color:#1d1d1f;cursor:pointer}
+@media(max-width:700px){.nmb{flex-wrap:wrap}.nmb .f.nf0{flex-basis:100%;min-height:52px}.cts{flex:1 1 100%;max-width:none;min-height:42px;border-left:0;border-top:1px solid #d2d2d7;border-radius:0 0 10px 10px}}
+.ctl{display:flex;flex-direction:column;gap:8px}
+.goal{border:1px solid #c7c7cc;border-radius:12px;overflow:hidden;background:#fff}.gh1{display:flex;align-items:center;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;background:#4a4a4f;color:#fff;padding:9px 14px}.gh1 b{font-size:16px}.gh1 span{font-size:13px;color:#e5e5ea}.gh1 .lnk{color:#fff;margin:0}
+.gr{display:grid;grid-template-columns:150px minmax(0,1fr);border-top:1px solid #e3e3e8}.gk{background:#f5f5f7;padding:10px;border-right:1px solid #e3e3e8}.gk .f{font-weight:700;padding:9px 8px}.gk b{font-size:14px}.gv{padding:10px;display:flex;flex-direction:column;gap:8px;justify-content:center}.gv p{margin:0;font-size:15px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.gr.off .gk .f{font-weight:500;color:#6e6e73}.gsb{font-size:13px;font-weight:700;color:#515154}
+.gq{position:relative;display:grid;grid-template-columns:1.25fr 1.25fr repeat(5,minmax(0,1fr));gap:6px}.gq+.gq{border-top:1px dashed #d2d2d7;padding-top:8px}.gq span{display:block;font-size:12px;font-weight:700;color:#515154;margin-bottom:4px;white-space:nowrap}.gq .f{padding:8px;font-size:14px}.gq .qgoal span{color:#0058b0}.gq b{font-size:14px;overflow-wrap:anywhere}.gq:has(>.ic){padding-right:38px}.gq>.ic{position:absolute;right:0;bottom:4px}
+@media(max-width:820px){.gq{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){.gr{grid-template-columns:1fr}.gk{border-right:0;padding:8px 10px}}
+.popx{justify-content:space-between;border-top:1px solid #ededf1;padding-top:12px}
+.pill.big{font-size:20px;font-weight:700;padding:14px 30px;min-height:56px;border-color:#1d1d1f;color:#1d1d1f;margin-right:6px}
+.pill.big[aria-pressed=true]{color:#fff}
+.pill.yl{background:#ffe680;border-color:#f2cc3d;color:#3d2e00;font-weight:600}
+.pill.yl[aria-pressed=true]{background:#ffc91f;border-color:#1d1d1f;color:#1d1d1f;box-shadow:inset 0 0 0 1px #1d1d1f}
+.tby{margin:0;font-size:15px;color:#515154}.tby b{color:#1d1d1f}
+.lb.nl{font-size:20px;font-weight:800;color:#1d1d1f;margin-bottom:8px}
+.f.nf0{font-size:26px;font-weight:800;min-height:64px;padding:12px 16px;border:2px solid #1d1d1f;border-radius:12px;letter-spacing:-.01em}.f.nf0::placeholder{font-weight:600;color:#a1a1a6}
+@media(max-width:700px){.f.nf0{font-size:20px;min-height:56px;padding:10px 12px}}
 .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:20;max-width:calc(100% - 32px);background:#1d1d1f;color:#fff;font-size:14px;line-height:1.5;border-radius:12px;padding:10px 16px}
 .hw{min-height:40px;border:1px solid #d2d2d7;border-radius:980px;background:#fff;padding:0 14px;font-size:13px;font-weight:600;color:#515154;max-width:100%}.hw.on{border-color:#1d1d1f;background:#1d1d1f;color:#fff}.hw option,.hw optgroup{background:#fff;color:#1d1d1f}
 .pns{display:flex;flex-wrap:wrap;gap:8px 20px}.pn1{font-size:12px;font-weight:600;color:#6e6e73;text-align:center;min-width:44px}.pn1 b{display:block;font-size:20px;line-height:1.3;color:#1d1d1f}.pn1.rd b{color:#b3261e}.pn1.bl b{color:#0062c4}
 .ph0{background:#fafafc}
 .hg{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:28px 20px;margin-top:28px;align-items:start}@media(max-width:860px){.hg{grid-template-columns:minmax(0,1fr)}}
+button.tx[data-k="back"]{font-size:18px;font-weight:700;color:#1d1d1f;padding:8px 12px 8px 0;margin-bottom:6px;min-height:44px}
+button.tx[data-k="back"]:hover{color:#0071e3}
 </style></head><body><div id="app"></div>
 <script>
 "use strict";
 /* ── 도구 ───────────────────────────────────────────── */
-var A = null, S = { screen: 'mine', up: 'list', hf: '', hp: null, hw: '', hd: false, tab: null, who: null, flt: '', view: 'tl', pid: null, tid: null, ask: null, add: null, link: null, del: false, err: '', toast: '', form: null, arch: false, phase: false, dv: 'flow', pick: null, mem: 'all', tpl: false, fx: null };
+var A = null, S = { screen: 'mine', up: 'list', hf: '', hp: null, hw: '', hd: false, tab: null, who: null, flt: '', view: 'tl', pid: null, tid: null, ask: null, add: null, link: null, del: false, err: '', toast: '', form: null, arch: false, phase: false, dv: 'flow', pick: null, mem: null, tpl: false, fx: null };
 var D = {};            /* 입력 중인 값(저장 전) */
 var out = [], cbs = {}; /* 보냈지만 아직 저장 확인이 안 된 요청 */
 var app = document.getElementById('app'), composing = false, pressed = false, late = false, seq = 0, focusNext = null;
@@ -14680,8 +15009,18 @@ function dot(s) { return s ? s.replace(/-/g, '.') : ''; }
 function md(s) { return Number(s.slice(5, 7)) + '.' + Number(s.slice(8, 10)); }
 function uid() { seq += 1; return Date.now().toString(36) + seq.toString(36) + Math.random().toString(36).slice(2, 8); }
 function nm(id) { for (var i = 0; i < A.team.length; i++) if (A.team[i].id === id) return A.team[i].name; return id || ''; }
+/* 마감 ASAP: 서버에는 due='ASAP'로 저장. 화면에서는 asap 표시 + 며칠째인지(aday)로 바꾼다. 앞 업무를 기다리는 동안은 세지 않는다 */
+function asapIn(p, t) {
+  if (t.due !== 'ASAP') return;
+  t.asap = true; t.due = '';
+  if (hold(p, t)) return;
+  var b = [t.start, since(p, t).slice(0, 10)].filter(Boolean).sort().pop() || A.today, n = diff(A.today, b) + 1; t.aday = n > 0 ? n : 0;
+}
+function dueKey(t) { return t.asap ? '0' : t.due || '9999'; }
+function asapBtn(k, on, fn, label) { return h('button.asb', { k: k, type: 'button', 'aria-pressed': on ? 'true' : 'false', title: '날짜 대신 가능한 빨리', 'aria-label': (label || '') + ' ASAP', onclick: fn }, 'ASAP'); }
 function dday(t) {
   if (t.status === '완료') return { l: '완료', c: 'ok' };
+  if (t.asap) return { l: 'ASAP' + (t.aday > 1 ? ' ' + t.aday + '일째' : ''), c: 'asap' };
   if (!t.due) return { l: '마감 미정', c: '' };
   var n = diff(t.due, A.today);
   return n < 0 ? { l: '지연 ' + (-n) + '일', c: 'late', late: true } : n === 0 ? { l: 'D-DAY', c: 'warn' } : { l: 'D-' + n, c: n <= 2 ? 'warn' : '' };
@@ -14690,7 +15029,12 @@ function isLate(t) { return !!dday(t).late; }
 function cnt(p, s) { return p.tasks.filter(function (t) { return t.status === s; }).length; }
 function pct(p) { return p.tasks.length ? Math.round(cnt(p, '완료') / p.tasks.length * 100) : 0; }
 function proj() { return A.projects.filter(function (p) { return p.id === S.pid; })[0]; }
-function solo(t) { var m = t.requester === A.me || A.admins.indexOf(A.me) >= 0; return { id: '', name: '단건 업무', po: t.requester, approver: t.requester, mgr: m, phases: [], tasks: [] }; }
+/* 이 태스크의 승인자: 따로 고른 사람이 있으면 그 사람, 없으면 프로젝트 승인자 */
+function slipN(t) { return t.slip ? '마감 ' + t.slip + '번 미룸' : ''; }
+/* 마감 연장 요청을 처리할 사람 = 책임자(프로젝트 외 요청은 요청자). 승인자·관리자도 태스크를 열면 처리할 수 있다 */
+function extFor(o, w) { return !!o.t.ext && o.t.status !== '완료' && (o.p.po === w || !!o.p.spo && o.p.spo === w && o.t.ext.who !== w); }
+function apv(p, t) { return p.id && t.apr || p.approver; }
+function solo(t) { var m = t.requester === A.me || A.admins.indexOf(A.me) >= 0; return { id: '', name: '프로젝트 외 요청', po: t.requester, approver: t.requester, mgr: m, own: m, phases: [], tasks: [] }; }
 function flat() { var r = []; A.projects.forEach(function (p) { p.tasks.forEach(function (t) { r.push({ p: p, t: t }); }); }); A.solo.forEach(function (t) { r.push({ p: solo(t), t: t }); }); return r; }
 /* 번호는 설계한 순서일 뿐 진행 순서가 아니다. 기간은 하위 태스크의 가장 빠른 시작일 ~ 가장 늦은 종료일 */
 function range(ts) { var a = ts.map(function (t) { return t.start; }).filter(Boolean).sort()[0] || '', b = ts.map(function (t) { return t.due; }).filter(Boolean).sort().pop() || ''; return { a: a, b: b }; }
@@ -14734,6 +15078,7 @@ function refresh() { if (!busy()) push(); }
 addEventListener('message', function (e) {
   if (e.source !== parent || !e.data || e.data.type !== 'streamlit:render') return;
   A = e.data.args;
+  A.projects.forEach(function (p) { p.tasks.forEach(function (t) { asapIn(p, t); }); }); A.solo.forEach(function (t) { asapIn({ tasks: [t] }, t); });
   out = out.filter(function (v) {
     var r = A.res[v.n]; if (r === undefined) return true;
     var c = cbs[v.n] || {}; delete cbs[v.n];
@@ -14753,7 +15098,7 @@ var pt = 0;
 function free() { clearTimeout(pt); pressed = false; settle(); }
 addEventListener('pointerdown', function (e) { if (e.target.closest && e.target.closest('button,a')) { pressed = true; clearTimeout(pt); pt = setTimeout(free, 1500); } }, true);
 ['pointerup', 'pointercancel'].forEach(function (t) { addEventListener(t, free, true); });
-addEventListener('keydown', function (e) { if (e.key === 'Escape' && S.tid && !composing) closeTask(); });
+addEventListener('keydown', function (e) { if (e.key === 'Escape' && !composing) { if (S.tid) closeTask(); else if (S.ct) closeCat(); else if (S.pw) closePow(); else if (S.rn) closePop(); } });
 /* 다른 팀원이 바꾼 내용: 화면으로 돌아왔을 때, 그리고 보고 있는 동안 1분마다 가져온다(입력 중에는 안 함) */
 function idle() { var a = document.activeElement; return document.visibilityState === 'visible' && !(a && /INPUT|SELECT|TEXTAREA/.test(a.tagName)); }
 var last = Date.now();
@@ -14770,8 +15115,8 @@ function fit() {
 try { parent.addEventListener('resize', fit); } catch (x) {}
 
 /* ── 이동 ───────────────────────────────────────────── */
-function remember() { try { sessionStorage.setItem('ww', JSON.stringify({ s: S.screen === 'form' ? 'list' : S.screen === 'req' || S.screen === 'people' ? 'mine' : S.screen, p: S.pid, v: S.view, t: S.tab, d: S.dv, h: S.hp, w: S.hw })); } catch (x) {} }
-function go(screen, x) { Object.assign(S, { screen: screen, tid: null, ask: null, add: null, link: null, del: false, err: '', toast: '', form: null, phase: false, pick: null, tpl: false, fx: null }, x || {}); D = {}; remember(); draw(); var m = document.getElementById('main'); if (m) m.scrollTop = 0; }
+function remember() { try { sessionStorage.setItem('ww', JSON.stringify({ s: S.screen === 'form' ? 'list' : S.screen === 'req' || S.screen === 'people' ? 'mine' : S.screen, p: S.pid, v: S.view, t: S.tab, d: S.dv, h: S.hp, w: S.hw, m: S.mem })); } catch (x) {} }
+function go(screen, x) { Object.assign(S, { screen: screen, tid: null, ask: null, add: null, link: null, del: false, err: '', toast: '', form: null, phase: false, pick: null, tpl: false, rn: null, pw: false, ct: null, fx: null }, x || {}); D = {}; remember(); draw(); var m = document.getElementById('main'); if (m) m.scrollTop = 0; }
 function openTask(tid, from) { D = {}; Object.assign(S, { tid: tid, from: from, ask: null, add: null, link: null, del: false, err: '', toast: '', pick: null }); focusNext = 'close'; draw(); }
 function closeTask() { flush(); Object.assign(S, { tid: null, ask: null, link: null, del: false, err: '' }); D = {}; focusNext = S.from; draw(); }
 function flush() { var a = document.activeElement; if (a && a.onchange && /TEXTAREA/.test(a.tagName)) a.blur(); }
@@ -14799,11 +15144,10 @@ function attention(all) {
   A.projects.concat(all ? A.solo.map(function (t) { var p = solo(t); p.tasks = [t]; return p; }) : []).forEach(function (p) {
     p.tasks.forEach(function (t) {
       var o = { p: p, t: t }, mine = t.lead === A.me || t.sub === A.me;
-      if (t.status === '승인대기') { var a = p.approver === A.me; o.r = a ? 0 : 4; o.c = 's3'; o.l = '승인대기'; o.n = a ? '내 승인이 필요해요' : nm(p.approver) + ' 승인 대기 중'; }
-      else if (t.status === '막힘') { o.r = 1; o.c = 's2'; o.l = '막힘'; o.n = t.block; }
+      if (t.status === '막힘') { o.r = 1; o.c = 's2'; o.l = '막힘'; o.n = t.block; }
       else if (chNote(p, t) && t.status !== '완료') { o.r = 1; o.c = 's2'; o.l = '앞 업무 변경'; o.n = chNote(p, t); }
-      else if (isLate(t)) { var w = allNext(p, t).filter(function (x) { return x.status !== '완료'; }).length; o.r = mine ? 2 : 3; o.c = 's5'; o.l = '지연'; o.n = '마감이 ' + (-diff(t.due, A.today)) + '일 지났어요' + (w ? ' · 뒤에 ' + w + '개가 기다려요' : '') + (hold(p, t) ? ' · 앞 업무: ' + names(waits(p, t)) : ''); }
-      else if (ready(p, t) && since(p, t) && diff(A.today, since(p, t).slice(0, 10)) >= 2) { o.r = mine ? 2 : 3; o.c = 'sr'; o.l = '시작 가능'; o.n = '넘어온 지 ' + diff(A.today, since(p, t).slice(0, 10)) + '일째예요'; }
+      else if (isLate(t)) { var w = allNext(p, t).filter(function (x) { return x.status !== '완료'; }).length; o.r = mine ? 2 : 3; o.c = 's5'; o.l = '지연'; o.n = '마감이 ' + (-diff(t.due, A.today)) + '일 지났어요' + (w ? ' · 뒤에 ' + w + '개가 기다려요' : '') + (hold(p, t) ? ' · 앞 업무: ' + names(waits(p, t)) : t.status === '승인대기' ? ' · ' + nm(apv(p, t)) + ' 승인 대기 중' : '') + (t.slip ? ' · ' + slipN(t) : ''); }
+      else if (ready(p, t) && since(p, t) && diff(A.today, since(p, t).slice(0, 10)) >= 2) { o.r = mine ? 2 : 3; o.c = 'sr'; o.l = '시작 지연'; o.n = '앞 업무가 끝난 지 ' + diff(A.today, since(p, t).slice(0, 10)) + '일째인데 아직 시작 전이에요'; }
       else return;
       r.push(o);
     });
@@ -14822,7 +15166,7 @@ function timeline() {
     P.map(function (p) {
       var c = pct(p), l = pos(p.start), w = (diff(p.end, p.start) + 1) / span * 100;
       return h('button.tl', { k: 'p:' + p.id, onclick: function () { go('detail', { pid: p.id }); }, 'aria-label': p.name + ', ' + dot(p.start) + '부터 ' + dot(p.end) + '까지, 진행률 ' + c + '%' },
-        h('span.tn', null, p.name, h('small', null, p.cat + ' · ' + nm(p.po))),
+        h('span.tn', null, p.name, h('small', null, p.cat + ' · ' + nm(p.po)), pdone(p) && h('small.pdn', null, pdone(p))),
         h('span.tb', null, wk.map(function (k) { return h('span.gl', { style: 'left:' + k.l + '%' }); }), h('span.td', { style: 'left:' + now + '%' }),
           h('span.br', { style: 'left:' + l + '%;width:' + w + '%' }, h('i', { style: 'width:' + c + '%' })), h('span.td', { style: 'opacity:.55;left:' + now + '%;bottom:auto;height:34px' }),
           h('span', { style: 'top:37px;white-space:nowrap;display:flex;align-items:center;gap:4px;font-size:12px;font-weight:600;' + (l > 65 ? 'right:' + Math.max(0, 100 - l - w) + '%' : 'left:' + l + '%') }, h('span', { style: 'margin-right:3px;background:#fff;border-radius:4px;padding:0 3px' }, c + '%'), flags(p))));
@@ -14836,18 +15180,31 @@ function table() {
       return h('tr', null,
         h('th', { scope: 'row' }, h('button', { k: 'p:' + p.id, style: 'width:100%;min-height:40px;font-size:14px;font-weight:600', onclick: function () { go('detail', { pid: p.id }); } }, p.name, h('span', { style: 'display:block;font-size:12px;font-weight:500;color:#6e6e73' }, p.cat))),
         h('td', null, nm(p.po)), h('td', null, md(p.start) + ' – ' + md(p.end)),
-        h('td', null, h('b', null, pct(p) + '%'), h('span.pg', { style: 'margin-top:5px' }, h('i', { style: 'width:' + pct(p) + '%' }))),
+        h('td', null, h('b', null, pct(p) + '%'), h('span.pg', { style: 'margin-top:5px' }, h('i', { style: 'width:' + pct(p) + '%' })), pdone(p) && h('span.pdn', { style: 'display:block;font-size:12px;margin-top:4px' }, pdone(p))),
         h('td', null, f.length ? h('span', { style: 'display:flex;gap:4px;flex-wrap:wrap' }, f) : h('span.sub', null, '없음')));
     }))));
 }
-function plist() { return S.mem === 'my' ? A.projects.filter(function (p) { return p.members.indexOf(A.me) >= 0; }) : A.projects; }
+/* 프로젝트 화면의 범위: 팀장·관리자 = 전체 먼저, 파트별, 내 프로젝트 / 파트리더·팀원 = 내 프로젝트 먼저, 원하면 우리 파트·전체 */
+function scopes() {
+  var k = part(A.me), my = ['my', '내 프로젝트', function (p) { return p.members.indexOf(A.me) >= 0; }], all = ['all', '전체 프로젝트', function () { return true; }];
+  var one = function (x, label) { return ['k:' + x, label, function (p) { return p.tasks.some(function (t) { return inPart(t, x); }); }]; };
+  if (boss()) return [all].concat(A.parts.filter(function (x) { return x !== '전체'; }).map(function (x) { return one(x, x); }), [my]);
+  return [my].concat(k && k !== '전체' ? [one(k, '우리 파트')] : [], [all]);
+}
+function pdone(p) { var k = (S.mem || '').slice(0, 2) === 'k:' ? S.mem.slice(2) : ''; if (!k) return ''; var T = p.tasks.filter(function (t) { return inPart(t, k); }); return k + ' 완료 ' + cnt({ tasks: T }, '완료') + '/' + T.length; }
+function plist() {
+  var V = scopes(), v = V.filter(function (x) { return x[0] === S.mem; })[0];
+  if (!v) { v = V.filter(function (x) { return A.projects.some(x[2]); })[0] || V[0]; S.mem = v[0]; }
+  return A.projects.filter(v[2]);
+}
 function vList() {
-  var at = attention(), P = A.projects, cap = S.all ? at : at.slice(0, 6);
+  var P = A.projects, L = plist(), own = function (t) { return t.lead === A.me || t.sub === A.me; }, kp = S.mem.slice(0, 2) === 'k:' ? S.mem.slice(2) : '', at = attention().filter(function (o) { return L.indexOf(o.p) >= 0 && (!kp || inPart(o.t, kp)); }).sort(function (a, b) { return S.mem === 'my' ? own(b.t) - own(a.t) : 0; }), cap = S.all ? at : at.slice(0, 6);
   return h('div.wrap', null,
     h('div.bar', null, tabs(), h('div.btns', null, h('button.b2', { k: 'rf', onclick: refresh }, '새로고침'), h('button.b1', { k: 'new', onclick: function () { newForm(); } }, '+ 새 프로젝트'))),
-    !P.length && h('div.card', { style: 'margin-top:20px' }, h('div.empty', null, '아직 프로젝트가 없어요. [+ 새 프로젝트]에서 월 세일 행사 템플릿을 고르면 업무와 앞뒤 연결이 한 번에 만들어져요.')),
+    !P.length && h('div.card', { style: 'margin-top:20px' }, h('div.empty', null, '아직 프로젝트가 없어요. [+ 새 프로젝트]에서 템플릿을 고르면 업무와 앞뒤 연결이 한 번에 만들어져요.')),
+    P.length > 0 && h('div', { style: 'margin-top:16px;overflow-x:auto' }, h('div.seg', { style: 'width:max-content' }, scopes().map(function (v) { return h('button', { k: 'pm' + v[0], 'aria-pressed': S.mem === v[0] ? 'true' : 'false', onclick: function () { S.mem = v[0]; S.all = false; remember(); draw(); } }, v[1] + ' ' + P.filter(v[2]).length); }))),
     P.length > 0 && h('section', { style: 'margin-top:20px' },
-      h('h2', { style: 'margin-bottom:10px' }, '지금 확인이 필요한 태스크 ', h('span.n', null, at.length)),
+      h('h2', { style: 'margin-bottom:10px' }, (S.mem === 'my' ? '내 프로젝트' : kp ? kp : '전체 프로젝트') + '에서 막히거나 늦어진 일 ', h('span.n', null, at.length)),
       h('div.card', null, !at.length && h('div.empty', null, '막히거나 늦어진 태스크가 없어요.'),
         cap.map(function (o) {
           return h('button.row', { k: 'a:' + o.t.id, onclick: function () { openTask(o.t.id, 'a:' + o.t.id); } }, h('span.chip.' + o.c, null, o.l),
@@ -14855,29 +15212,60 @@ function vList() {
         }),
         at.length > cap.length && h('button.add', { k: 'all', onclick: function () { S.all = true; draw(); } }, (at.length - cap.length) + '개 더 보기'))),
     P.length > 0 && h('section', { style: 'margin-top:28px' },
-      h('div.bar', { style: 'margin-bottom:10px' }, h('div.seg', null, [['all', '전체 프로젝트 ' + P.length], ['my', '내가 참여한 것 ' + P.filter(function (p) { return p.members.indexOf(A.me) >= 0; }).length]].map(function (v) { return h('button', { k: 'pm' + v[0], 'aria-pressed': S.mem === v[0] ? 'true' : 'false', onclick: function () { S.mem = v[0]; draw(); } }, v[1]); })),
+      h('div.bar', { style: 'margin-bottom:10px' }, h('h2', null, '프로젝트 ', h('span.n', null, L.length)),
         h('div.seg', null, [['tl', '타임라인'], ['tb', '목록']].map(function (v) { return h('button', { k: 'v' + v[0], 'aria-pressed': S.view === v[0] ? 'true' : 'false', onclick: function () { S.view = v[0]; remember(); draw(); } }, v[1]); }))),
-      !plist().length ? h('div.card', null, h('div.empty', null, '아직 참여한 프로젝트가 없어요.')) : S.view === 'tl' ? timeline() : table()),
+      !L.length ? h('div.card', null, h('div.empty', null, kp ? kp + '가 맡은 프로젝트가 없어요.' : '아직 참여한 프로젝트가 없어요.')) : S.view === 'tl' ? timeline() : table()),
     A.archived.length > 0 && h('section', { style: 'margin-top:20px' },
       h('button.tx', { k: 'arch', 'aria-expanded': S.arch ? 'true' : 'false', onclick: function () { S.arch = !S.arch; draw(); } }, '보관한 프로젝트 ' + A.archived.length + (S.arch ? ' 접기' : ' 보기')),
       S.arch && h('div.card', null, A.archived.map(function (p) {
-        return h('div.row', null, h('span.grow', null, p.name), p.mgr && h('button.b2', { k: 'un' + p.id, disabled: busy(), onclick: function () { send('p_archive', { pid: p.id, on: false }); draw(); } }, '다시 꺼내기'));
+        return h('div.row', null, h('span.grow', null, p.name), p.own && h('button.b2', { k: 'un' + p.id, disabled: busy(), onclick: function () { send('p_archive', { pid: p.id, on: false }); draw(); } }, '다시 꺼내기'));
       }))));
 }
 
 /* ── 상세 ───────────────────────────────────────────── */
 function boss() { return A.admin || mem(A.me).title === '팀장'; }
-function canHome() { return boss() || mem(A.me).title === '파트리더' && !!part(A.me); }
+function leads() { return boss() || mem(A.me).title === '파트리더' && !!part(A.me); }
+function canHome() { return leads(); }
+/* 맡긴 일(order) = 팀장·관리자가 맡긴 일, 파트리더가 자기 파트원에게 맡긴 일. 그 밖(파트리더끼리, 다른 파트, 팀원끼리, 윗사람에게)은 협조 요청 */
+function top1(id) { return A.admins.indexOf(id) >= 0 || mem(id).title === '팀장'; }
+function isLead(id) { return top1(id) || mem(id).title === '파트리더'; }
+function order(from, to) { return top1(from) ? !top1(to) : mem(from).title === '파트리더' && !isLead(to) && !!part(from) && part(from) === part(to); }
+/* 화면에 보이는 말: 팀장이나 같은 파트가 보내면 '요청', 다른 파트가 보내면 '협조 요청' */
+function askWord(from, to) { return top1(from) || !part(from) || !part(to) || part(from) === part(to) ? '요청' : '협조 요청'; }
+function byWhom(t) { return askWord(t.requester, t.lead) + ' ' + nm(t.requester); }
+function askName() { return isLead(A.me) ? '업무 요청' : '업무 협조 요청'; }
+function homeName() { return '팀 현황'; }
 function inPart(t, k) { return part(t.lead) === k || part(t.sub) === k; }
-/* 전체 현황(팀장·관리자·파트리더): 프로젝트와 단건 업무를 한 화면에서 본다. 파트를 고르면 그 파트가 맡은 업무만 남긴다 */
+/* 팀 현황(팀장·관리자·파트리더): 사람 중심으로 본다. 프로젝트별 진행은 프로젝트 화면에서. 프로젝트와 프로젝트 외 요청 업무를 한 화면에서 본다. 파트를 고르면 그 파트가 맡은 업무만 남긴다 */
+/* 팀원별 업무: 누가 바쁘고 누가 막혀 있나. 이름을 누르면 그 사람의 개인별 보기가 열린다 */
+function crew(list, title) {
+  var all = flat(), end = plus(A.today, 6 - (toD(A.today).getUTCDay() + 6) % 7);
+  var R = list.map(function (m) {
+    var L = all.filter(function (o) { return o.t.status !== '완료' && (o.t.lead === m.id || o.t.sub === m.id); }), n = function (f) { return L.filter(f).length; };
+    var on = L.filter(function (o) { return o.t.status === '진행' || o.t.status === '막힘'; }).sort(byDue).map(function (o) { return o.t; }), ask = L.filter(function (o) { return o.t.status === '승인대기'; }).map(function (o) { return o.t; }), go1 = L.filter(function (o) { return o.t.status === '대기' && !waits(o.p, o.t).length; }).map(function (o) { return o.t; });
+    /* 기다리는 일 = 본인이 손댈 수 없는 일: 앞 업무가 안 끝났거나 승인을 기다리는 중 */
+    var wt = n(function (o) { return hold(o.p, o.t) || o.t.status === '승인대기'; });
+    return { m: m, all: L.length, wt: wt, now1: L.length - wt, wk: n(function (o) { return o.t.asap || o.t.due && o.t.due >= A.today && o.t.due <= end; }), bl: n(function (o) { return o.t.status === '막힘'; }), lt: n(function (o) { return isLate(o.t); }),
+      now: on.length ? '지금: ' + names(on) : go1.length ? '시작 가능: ' + names(go1) : ask.length ? '승인 대기: ' + names(ask) : L.length ? '앞 업무를 기다리고 있어요' : '남은 일이 없어요' };
+  }).filter(function (r) { return r.all || r.m.part !== '전체'; }).sort(function (a, b) { return b.lt - a.lt || b.bl - a.bl || b.now1 - a.now1 || b.wt - a.wt || (a.m.name < b.m.name ? -1 : 1); });
+  var max = Math.max.apply(null, R.map(function (r) { return r.all; }).concat([5])), num = function (v, red) { return h('span.cn' + (v ? red ? '.rd' : '' : '.z'), null, v); };
+  return h('section', null, h('h2', { style: 'margin-bottom:10px' }, title + (title === '팀원' ? '별 업무 ' : ' 팀원별 업무 '), h('span.n', null, R.length), h('small.hs', null, '프로젝트 + 프로젝트 외 요청')),
+    h('div.card', null, h('div.cr.ch', { 'aria-hidden': 'true' }, h('span', null, '이름'), h('span.bh', null, h('i'), '지금 ', h('i.w'), '대기'), h('span', null, '지금 할 일'), h('span', null, '지연'), h('span', null, '기다리는 일'), h('span', null, '이번 주 마감'), h('span', null, '막힘')),
+      !R.length && h('div.empty', null, '파트 설정에서 팀원의 파트를 정하면 여기에 나와요.'),
+      R.map(function (r) {
+        return h('button.cr', { k: 'v:' + r.m.id, 'aria-label': r.m.name + ', 지금 할 일 ' + r.now1 + ', 지연 ' + r.lt + ', 기다리는 일 ' + r.wt + ', 이번 주 마감 ' + r.wk + ', 막힘 ' + r.bl, onclick: function () { S.hw = r.m.id; S.hd = false; remember(); draw(); document.getElementById('main').scrollTop = 0; } },
+          h('span', null, h('b', null, r.m.name), h('small', null, r.now)), h('span.pg.two', null, h('i', { style: 'width:' + r.now1 / max * 100 + '%' }), h('i.w', { style: 'width:' + r.wt / max * 100 + '%' })), num(r.now1), num(r.lt, true), num(r.wt), num(r.wk), num(r.bl, true));
+      })));
+}
 function vHome() {
   var b = boss(), mp = part(A.me), views = b ? [['', '전체']].concat(A.parts.filter(function (x) { return x !== '전체'; }).map(function (x) { return [x, x]; })) : [[mp, '내 파트 (' + mp + ')'], ['', '전체']];
   if (S.hp === null || !views.some(function (v) { return v[0] === S.hp; })) S.hp = views[0][0];
   var team = A.team.filter(function (m) { return m.on && A.scope.indexOf(m.id) >= 0; });
   if (S.hw && !team.some(function (m) { return m.id === S.hw; })) S.hw = '';
   var k0 = S.hp, own = function (t) { return !k0 || inPart(t, k0); };
-  var at = attention(true).filter(function (o) { return own(o.t) || !b && o.t.status === '승인대기' && o.p.approver === A.me; }), kinds = [];
-  var P = A.projects.filter(function (p) { return !k0 || p.tasks.some(own); }), solos = A.solo.filter(function (t) { return t.status !== '완료' && own(t); }).sort(function (a, b) { return (a.due || '9999') < (b.due || '9999') ? -1 : 1; });
+  var ap = flat().filter(function (o) { return (o.t.status === '승인대기' && apv(o.p, o.t) === A.me || extFor(o, A.me)) && (!b || own(o.t)); }).sort(byDue);
+  var at = attention(true).filter(function (o) { return own(o.t) && !(o.t.status === '승인대기' && ap.some(function (x) { return x.t === o.t; })); }), kinds = [];
+  var solos = A.solo.filter(function (t) { return t.status !== '완료' && own(t); }).sort(function (a, b) { return dueKey(a) < dueKey(b) ? -1 : 1; });
   at.forEach(function (o) { if (kinds.indexOf(o.l) < 0) kinds.push(o.l); });
   if (kinds.indexOf(S.hf) < 0) S.hf = '';
   var L = at.filter(function (o) { return !S.hf || o.l === S.hf; }), cap = S.all ? L : L.slice(0, 8), sm = 'display:block;font-size:13px;line-height:1.5;color:#6e6e73';
@@ -14886,100 +15274,100 @@ function vHome() {
     A.parts.concat(['']).map(function (x) { var g = team.filter(function (m) { return (m.part || '') === x; }); return g.length > 0 && h('optgroup', { label: x === '전체' ? '팀장' : x || '파트 미정' }, g.map(function (m) { return h('option', { value: m.id }, m.name + (m.id === A.me ? ' (나)' : '')); })); }));
   pick.value = S.hw;
   return h('div.wrap', null,
-    h('div.bar', null, tabs(), h('div.btns', null, h('button.b2', { k: 'rf', onclick: refresh }, '새로고침'), h('button.b2', { k: 'new', onclick: function () { newForm(); } }, '+ 새 프로젝트'), h('button.b1', { k: 'req', onclick: function () { reqForm(); } }, '+ 업무 요청'))),
+    h('div.bar', null, tabs(), h('div.btns', null, h('button.b2', { k: 'rf', onclick: refresh }, '새로고침'), h('button.b2', { k: 'new', onclick: function () { newForm(); } }, '+ 새 프로젝트'), h('button.b1', { k: 'req', onclick: function () { reqForm(); } }, '+ ' + askName()))),
     h('div', { style: 'margin-top:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center' }, h('div.seg', null, views.map(function (v) { return h('button', { k: 'hp' + v[0], 'aria-pressed': !S.hw && k0 === v[0] ? 'true' : 'false', onclick: function () { S.hp = v[0]; S.hw = ''; S.hf = ''; S.all = false; remember(); draw(); } }, v[1]); })), pick),
-    S.hw ? vPerson(S.hw) : [h('section', { style: 'margin-top:20px' },
-      h('div.bar', { style: 'margin-bottom:10px' }, h('h2', null, '지금 확인이 필요한 일 ', h('span.n', null, at.length)),
+    S.hw ? vPerson(S.hw) : [h('div.hg.top', null, crew(team.filter(function (m) { return b ? !k0 || m.part === k0 : true; }), b ? k0 || '팀원' : mp),
+      h('section', null, h('h2', { style: 'margin-bottom:10px' }, '프로젝트 외 요청 업무 ', h('span.n', null, solos.length)),
+        h('div.card', null, !solos.length && h('div.empty', null, '남은 요청 업무가 없어요.'), solos.map(function (t) {
+          var d = dday(t);
+          return h('button.row', { k: 's:' + t.id, onclick: function () { openTask(t.id, 's:' + t.id); } }, chip(t.status), h('span.grow', { style: 'flex-basis:130px' }, h('b', null, t.name), h('span', { style: sm }, nm(t.lead) + (t.requester === A.me ? '' : ' · ' + byWhom(t)))), h('span.dd.' + (d.c || 'z'), null, d.l));
+        })))),
+      ap.length > 0 && h('section', { style: 'margin-top:28px' }, h('h2', { style: 'margin-bottom:10px' }, '내가 승인하거나 답할 일 ', h('span.n', null, ap.length)),
+      h('div.card', null, ap.map(function (o) { var d = dday(o.t); return h('button.row', { k: 'q:' + o.t.id, onclick: function () { openTask(o.t.id, 'q:' + o.t.id); } }, h('span.chip.s3', null, extFor(o, A.me) ? '연장 요청' : '승인대기'),
+        h('span.grow', null, h('b', null, o.t.name), h('span', { style: sm }, o.p.name + (extFor(o, A.me) ? ' · 마감 ' + md(o.t.due) + ' → ' + md(o.t.ext.to) + ' · ' + o.t.ext.why : ''))), o.t.lead && owner(o.t.lead), h('span.dd.' + (d.c || 'z'), null, d.l)); }))),
+      h('section', { style: 'margin-top:28px' },
+      h('div.bar', { style: 'margin-bottom:10px' }, h('h2', null, (k0 ? k0 + '에서' : '팀에서') + ' 막히거나 늦어진 일 ', h('span.n', null, at.length)),
         kinds.length > 1 && h('div.btns', { style: 'gap:6px' }, kinds.map(function (k) { var on = S.hf === k; return h('button.pill.sm', { k: 'h' + k, 'aria-pressed': on ? 'true' : 'false', onclick: function () { S.hf = on ? '' : k; draw(); } }, k + ' ' + at.filter(function (o) { return o.l === k; }).length); }))),
-      h('div.card', null, !at.length && h('div.empty', null, '승인할 일이나 막히고 늦어진 일이 없어요.'),
+      h('div.card', null, !at.length && h('div.empty', null, '막히거나 늦어진 일이 없어요.'),
         cap.map(function (o) { return h('button.row', { k: 'a:' + o.t.id, onclick: function () { openTask(o.t.id, 'a:' + o.t.id); } }, h('span.chip.' + o.c, null, o.l),
           h('span.grow', null, h('b', null, o.t.name), h('span', { style: sm }, o.p.name + ' · ' + o.n)), o.t.lead && owner(o.t.lead)); }),
-        L.length > cap.length && h('button.add', { k: 'all', onclick: function () { S.all = true; draw(); } }, (L.length - cap.length) + '개 더 보기'))),
-    h('div.hg', null,
-      h('section', null, h('h2', { style: 'margin-bottom:10px' }, '프로젝트 ', h('span.n', null, P.length)),
-        h('div.card', null, !P.length && h('div.empty', null, '진행 중인 프로젝트가 없어요.'), P.map(function (p) {
-          var od = p.open ? diff(p.open, A.today) : null, mine = p.tasks.filter(own), now = mine.filter(function (t) { return t.status === '진행' || t.status === '승인대기' || t.status === '막힘'; });
-          if (!now.length) now = mine.filter(function (t) { return ready(p, t); });
-          return h('button.row', { k: 'p:' + p.id, onclick: function () { go('detail', { pid: p.id }); } }, h('span.grow', null,
-            h('span', { style: 'display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px' }, h('b', { style: 'margin-right:auto' }, p.name), flags({ tasks: mine }), h('span.dd', null, od === null ? '~' + md(p.end) : od > 0 ? '오픈 D-' + od : od === 0 ? '오늘 오픈' : '오픈 후 ' + -od + '일')),
-            h('span', { style: 'display:flex;align-items:center;gap:10px;margin:7px 0 5px;font-size:13px;font-weight:600' }, h('span.pg', { style: 'flex:1' }, h('i', { style: 'width:' + pct(p) + '%' })), pct(p) + '%'),
-            h('span', { style: sm }, (k0 ? k0 + ' 완료 ' + cnt({ tasks: mine }, '완료') + '/' + mine.length + ' · ' : '') + (now.length ? '지금: ' + names(now) : '지금 할 일은 없어요'))));
-        }))),
-      h('section', null, h('h2', { style: 'margin-bottom:10px' }, '단건 업무 ', h('span.n', null, solos.length)),
-        h('div.card', null, !solos.length && h('div.empty', null, '진행 중인 단건 업무가 없어요.'), solos.map(function (t) {
-          var d = dday(t);
-          return h('button.row', { k: 's:' + t.id, onclick: function () { openTask(t.id, 's:' + t.id); } }, chip(t.status), h('span.grow', { style: 'flex-basis:130px' }, h('b', null, t.name), h('span', { style: sm }, nm(t.lead) + (t.requester === A.me ? '' : ' · 요청 ' + nm(t.requester)))), h('span.dd.' + (d.c || 'z'), null, d.l));
-        }))))]);
+        L.length > cap.length && h('button.add', { k: 'all', onclick: function () { S.all = true; draw(); } }, (L.length - cap.length) + '개 더 보기')))]);
 }
-/* 한 사람이 맡은 프로젝트 업무와 단건 업무를 한 화면에 모은다 */
+/* 한 사람이 맡은 프로젝트 업무와 프로젝트 외 요청 업무를 한 화면에 모은다 */
 function vPerson(w) {
   var m = mem(w), mine = function (t) { return t.lead === w || t.sub === w; }, all = flat(), my = all.filter(function (o) { return mine(o.t); }), live = function (o) { return o.t.status !== '완료'; };
-  var appr = all.filter(function (o) { return o.t.status === '승인대기' && o.p.approver === w; }).sort(byDue), P = A.projects.filter(function (p) { return p.po === w || p.approver === w || p.tasks.some(mine); });
+  var appr = all.filter(function (o) { return o.t.status === '승인대기' && apv(o.p, o.t) === w; }).sort(byDue), P = A.projects.filter(function (p) { return p.po === w || p.spo === w || p.tasks.some(function (t) { return mine(t) || t.appr && apv(p, t) === w; }); });
   var first = [], put = function (L, l, c, why) { L.forEach(function (o) { if (!first.some(function (x) { return x.o.t === o.t; })) first.push({ o: o, l: l, c: c, n: why(o) }); }); }, act = my.filter(live).sort(byDue);
   put(appr, '승인할 일', 's3', function (o) { return '담당 ' + nm(o.t.lead) + (isLate(o.t) ? ' · 마감이 ' + -diff(o.t.due, A.today) + '일 지났어요' : ''); });
-  put(act.filter(function (o) { return isLate(o.t); }), '지연', 's5', function (o) { return '마감이 ' + -diff(o.t.due, A.today) + '일 지났어요' + (o.t.status === '막힘' ? ' · 막힘: ' + o.t.block : hold(o.p, o.t) ? ' · 앞 업무: ' + names(waits(o.p, o.t)) : ''); });
+  put(all.filter(function (o) { return extFor(o, w); }).sort(byDue), '연장 요청', 's3', function (o) { return nm(o.t.ext.who) + ' · 마감 ' + md(o.t.due) + ' → ' + md(o.t.ext.to) + ' · ' + o.t.ext.why; });
+  put(act.filter(function (o) { return isLate(o.t); }), '지연', 's5', function (o) { return '마감이 ' + -diff(o.t.due, A.today) + '일 지났어요' + (o.t.status === '막힘' ? ' · 막힘: ' + o.t.block : hold(o.p, o.t) ? ' · 앞 업무: ' + names(waits(o.p, o.t)) : '') + (o.t.ext ? ' · 연장 요청 중' : '') + (o.t.slip ? ' · ' + slipN(o.t) : ''); });
+  put(act.filter(function (o) { return o.t.asap && !hold(o.p, o.t) && o.t.status !== '승인대기'; }), 'ASAP', 'as', function (o) { return '가능한 빨리' + (o.t.aday > 1 ? ' · ' + o.t.aday + '일째' : '') + (o.t.status === '막힘' ? ' · 막힘: ' + o.t.block : ''); });
   put(act.filter(function (o) { return o.t.status === '막힘'; }), '막힘', 's2', function (o) { return o.t.block; });
   put(act.filter(function (o) { return chNote(o.p, o.t); }), '앞 업무 변경', 's2', function (o) { return chNote(o.p, o.t); });
   put(act.filter(function (o) { return o.t.due === A.today && o.t.status !== '승인대기'; }), '오늘 마감', 'sr', function (o) { return hold(o.p, o.t) ? '앞 업무: ' + names(waits(o.p, o.t)) : '지금 상태: ' + (ready(o.p, o.t) ? '시작 가능' : o.t.status); });
   put(act.filter(function (o) { return ready(o.p, o.t); }), '시작 가능', 'sr', function (o) { return names(prevs(o.p, o.t)) + ' 완료' + (outs(o.p, o.t) ? ' · 산출물 ' + outs(o.p, o.t) + '개' : ''); });
+  var wt = function (o) { return hold(o.p, o.t) || o.t.status === '승인대기'; }, wend = plus(A.today, 6 - (toD(A.today).getUTCDay() + 6) % 7);
   var num = function (l, f, c) { var n = my.filter(f).length; return h('span.pn1' + (n && c ? '.' + c : ''), null, h('b', null, n), l); };
   var row = function (o, side) {
-    var p = o.p, t = o.t, d = dday(t), sub = side === 'appr' ? p.name + ' · 담당 ' + nm(t.lead) : side === 'gave' ? '담당 ' + nm(t.lead) : p.id ? t.phase : '요청 ' + nm(t.requester);
-    return h('button.row' + (t.id === S.tid ? '.on' : ''), { k: 'w' + side + t.id, onclick: function () { openTask(t.id, 'w' + side + t.id); } }, chipT(p, t),
-      h('span.grow', { style: 'flex-basis:130px' }, h('b', null, t.name), h('span', { style: 'display:block;font-size:13px;color:#6e6e73' }, sub + (side === 'got' && t.lead !== w ? ' · 부담당 (정 ' + nm(t.lead) + ')' : '')),
+    var p = o.p, t = o.t, d = dday(t), sub = side === 'appr' ? p.name + ' · 담당 ' + nm(t.lead) : side === 'gave' ? '담당 ' + nm(t.lead) : p.id ? t.phase : t.requester === w ? '직접 등록' : byWhom(t);
+    return h('button.row.tt' + (t.id === S.tid ? '.on' : ''), { k: 'w' + side + t.id, onclick: function () { openTask(t.id, 'w' + side + t.id); } }, chipT(p, t),
+      h('span.grow', { style: 'flex-basis:130px' }, h('b', null, t.name), h('span.in', null, sub + (side === 'got' && t.lead !== w ? ' · 부담당 (정 ' + nm(t.lead) + ')' : '')),
         hold(p, t) && h('span', { style: 'display:block;font-size:13px;color:#6e6e73' }, '앞 업무: ' + names(waits(p, t))), chNote(p, t) && live(o) && h('span.why', null, chNote(p, t)), t.status === '막힘' && h('span.why', null, t.block)),
       h('span.dd.' + (d.c || 'z'), null, d.l));
   };
   var list = function (L, side) { return L.filter(function (o) { return S.hd || live(o); }).sort(function (a, b) { return live(b) - live(a) || byDue(a, b); }).map(function (o) { return row(o, side); }); };
   var done = my.filter(function (o) { return !live(o); }).length, solos = my.filter(function (o) { return !o.p.id; }), gave = all.filter(function (o) { return !o.p.id && o.t.requester === w && !mine(o.t); });
-  var sL = list(solos, 'got'), gL = list(gave, 'gave');
+  var sL = list(solos, 'got'), gO = gave.filter(function (o) { return order(w, o.t.lead); }), gC = gave.filter(function (o) { return gO.indexOf(o) < 0; });
+  var sent = function (name, L) { var R = list(L, 'gave'); return R.length > 0 && [h('h2', { style: 'margin:22px 0 10px' }, name + ' ', h('span.n', null, L.filter(live).length)), h('div.card', null, R)]; };
   return [h('div.card', { style: 'margin-top:16px;padding:16px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:12px 28px' },
       h('div', { style: 'flex:1 1 150px' }, h('b', { style: 'font-size:20px;letter-spacing:-0.025em' }, m.name), h('p.sub', null, [m.part === '전체' ? '' : m.part, m.title].filter(Boolean).join(' · ') || '팀원')),
-      h('div.pns', null, num('남은 일', live), num('시작 가능', function (o) { return ready(o.p, o.t); }, 'bl'), num('진행', function (o) { return o.t.status === '진행'; }), num('승인대기', function (o) { return o.t.status === '승인대기'; }), num('막힘', function (o) { return o.t.status === '막힘'; }, 'rd'), num('지연', function (o) { return isLate(o.t); }, 'rd'), num('완료', function (o) { return !live(o); }))),
+      h('div.pns', null, num('지금 할 일', function (o) { return live(o) && !wt(o); }), num('지연', function (o) { return isLate(o.t); }, 'rd'), num('기다리는 일', function (o) { return live(o) && wt(o); }), num('이번 주 마감', function (o) { return live(o) && (o.t.asap || o.t.due >= A.today && o.t.due <= wend); }), num('막힘', function (o) { return o.t.status === '막힘'; }, 'rd'), num('완료', function (o) { return !live(o); }))),
     h('section', { style: 'margin-top:22px' }, h('h2', { style: 'margin-bottom:10px' }, '먼저 챙길 일 ', h('span.n', null, first.length)), h('div.card', null, !first.length && h('div.empty', null, '밀리거나 급한 일이 없어요.'), first.map(function (x) {
-      var o = x.o, d = dday(o.t); return h('button.row', { k: 'wf' + o.t.id, onclick: function () { openTask(o.t.id, 'wf' + o.t.id); } }, h('span.chip.' + x.c, null, x.l), h('span.grow', null, h('b', null, o.t.name), h('span', { style: 'display:block;font-size:13px;color:#6e6e73' }, (o.p.id ? o.p.name : '단건 업무') + ' · ' + x.n)), h('span.dd.' + (d.c || 'z'), null, d.l)); }))),
+      var o = x.o, d = dday(o.t); return h('button.row.tt', { k: 'wf' + o.t.id, onclick: function () { openTask(o.t.id, 'wf' + o.t.id); } }, h('span.chip.' + x.c, null, x.l), h('span.grow', null, h('b', null, o.t.name), h('span', { style: 'display:block;font-size:13px;color:#6e6e73' }, (o.p.id ? o.p.name : '프로젝트 외 요청') + ' · ' + x.n)), h('span.dd.' + (d.c || 'z'), null, d.l)); }))),
     h('div.hg', { style: 'margin-top:22px' },
       h('section', null, h('div.bar', { style: 'margin-bottom:10px' }, h('h2', null, '프로젝트 ', h('span.n', null, P.length)), (done > 0 || gave.some(function (o) { return !live(o); })) && h('label.ck', { style: 'min-height:24px;font-size:13px' }, h('input', { type: 'checkbox', k: 'hd', checked: S.hd, onchange: function (e) { S.hd = e.target.checked; draw(); } }), '완료한 일도 보기')),
         !P.length && h('div.card', null, h('div.empty', null, '맡은 프로젝트가 없어요.')),
         P.map(function (p) {
-          var T = p.tasks.filter(mine), n = T.filter(function (t) { return t.status === '완료'; }).length, od = p.open ? diff(p.open, A.today) : null, role = [p.po === w && '책임자', p.approver === w && '승인자'].filter(Boolean).join('·');
+          var T = p.tasks.filter(mine), n = T.filter(function (t) { return t.status === '완료'; }).length, od = p.open ? diff(p.open, A.today) : null, role = [p.po === w && '책임자', p.spo === w && '서브책임자', p.tasks.some(function (t) { return t.appr && apv(p, t) === w; }) && '승인자'].filter(Boolean).join('·');
           var R = list(T.map(function (t) { return { p: p, t: t }; }), 'got');
           return h('div.card', { style: 'margin-bottom:12px' }, h('button.row.ph0', { k: 'p:' + p.id, onclick: function () { go('detail', { pid: p.id }); } }, h('b', { style: 'flex:1 1 150px;font-size:15px' }, p.name), role && h('span.sub', null, role), T.length > 0 && h('span.sub', null, '맡은 일 완료 ' + n + '/' + T.length), h('span.dd', null, od === null ? '~' + md(p.end) : od > 0 ? '오픈 D-' + od : od === 0 ? '오늘 오픈' : '오픈 후 ' + -od + '일')),
             R.length ? R : h('div.empty', { style: 'padding:12px 16px;font-size:13px;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center' }, T.length ? '맡은 일을 모두 끝냈어요.' : ['프로젝트 진행률 ' + pct(p) + '%', flags(p)]));
         })),
-      h('section', null, h('h2', { style: 'margin-bottom:10px;min-height:24px' }, '지시받은 업무 ', h('span.n', null, solos.filter(live).length)), h('div.card', null, sL.length ? sL : h('div.empty', null, '지시받은 업무가 없어요.')),
-        gL.length > 0 && [h('h2', { style: 'margin:22px 0 10px' }, '맡긴 업무 ', h('span.n', null, gave.filter(live).length)), h('div.card', null, gL)]))];
+      h('section', null, h('h2', { style: 'margin-bottom:10px;min-height:24px' }, '요청받은 업무 ', h('span.n', null, solos.filter(live).length)), h('div.card', null, sL.length ? sL : h('div.empty', null, '요청받은 업무가 없어요.')),
+        sent('요청한 업무', gO), sent('업무 협조 요청', gC)))];
 }
 function tabs() {
-  return h('div.nav', { role: 'navigation' }, [['mine', '내 업무']].concat(canHome() ? [['home', '전체 현황']] : [], [['list', '프로젝트']]).map(function (v) { var on = S.screen === v[0]; return h('button', { k: 'n' + v[0], 'aria-current': on ? 'page' : null, onclick: function () { if (!on) go(v[0], { pid: null }); } }, h(on ? 'h1' : 'span.h1', null, v[1])); }));
+  return h('div.nav', { role: 'navigation' }, [['mine', '내 업무']].concat(canHome() ? [['home', homeName()]] : [], [['list', '프로젝트']]).map(function (v) { var on = S.screen === v[0]; return h('button', { k: 'n' + v[0], 'aria-current': on ? 'page' : null, onclick: function () { if (!on) go(v[0], { pid: null }); } }, h(on ? 'h1' : 'span.h1', null, v[1])); }));
 }
 /* 내 업무: 맡긴 일(요청자=나, 담당자별) · 받은 일(담당자=나, 마감순) */
 function outs(p, t) { return prevs(p, t).reduce(function (n, x) { return n + x.links.filter(function (l) { return l.kind === 'out'; }).length; }, 0); }
 function workRow(o, side) {
   var t = o.t, d = dday(t);
   return h('button.row' + (t.id === S.tid ? '.on' : ''), { k: 'w:' + t.id, onclick: function () { openTask(t.id, 'w:' + t.id); } }, chipT(o.p, t),
-    h('span.grow', null, h('b', null, t.name), h('span', { style: 'display:block;font-size:13px;color:#6e6e73' }, o.p.id ? o.p.name + ' · ' + t.phase : '단건 업무'),
+    h('span.grow', null, h('b', null, t.name), h('span', { style: 'display:block;font-size:13px;color:#6e6e73' }, o.p.id ? o.p.name + ' · ' + t.phase : '프로젝트 외 요청'),
       side === 'go' && h('span', { style: 'display:block;font-size:13px;color:#0062c4' }, names(prevs(o.p, t)) + ' 완료' + (outs(o.p, t) ? ' · 산출물 ' + outs(o.p, t) + '개' : '')),
       hold(o.p, t) && h('span', { style: 'display:block;font-size:13px;color:#6e6e73' }, '앞 업무: ' + names(waits(o.p, t))),
       chNote(o.p, t) && h('span.why', null, chNote(o.p, t)),
       t.status === '막힘' && h('span.why', null, t.block)),
-    (side === 'got' || side === 'go') && h('span.sub', null, t.requester === S.who ? '직접 등록' : '요청 ' + nm(t.requester)), side === 'appr' && t.lead && owner(t.lead),
+    (side === 'got' || side === 'go') && h('span.sub', null, t.requester === S.who ? '직접 등록' : byWhom(t)), side === 'appr' && t.lead && owner(t.lead),
     t.cm.length > 0 && h('span.sub', null, '코멘트 ' + t.cm.length), h('span.dd.' + (d.c || 'z'), null, d.l));
 }
-var FL = ['지연', '막힘', '시작 가능', '승인대기', '진행', '대기', '완료'];
-function hit(o, f) { var t = o.t; return f === '' ? t.status !== '완료' : f === '지연' ? isLate(t) : f === '시작 가능' ? ready(o.p, t) : f === '대기' ? t.status === f && !ready(o.p, t) : t.status === f; }
-function byDue(a, b) { return (a.t.due || '9999') < (b.t.due || '9999') ? -1 : 1; }
+var FL = ['지연', 'ASAP', '막힘', '시작 가능', '승인대기', '진행', '대기', '완료'];
+function hit(o, f) { var t = o.t; return f === '' ? t.status !== '완료' : f === '지연' ? isLate(t) : f === 'ASAP' ? !!t.asap && t.status !== '완료' : f === '시작 가능' ? ready(o.p, t) : f === '대기' ? t.status === f && !ready(o.p, t) : t.status === f; }
+function byDue(a, b) { return dueKey(a.t) < dueKey(b.t) ? -1 : 1; }
 function vMine() {
   var me = S.who = S.who && A.scope.indexOf(S.who) >= 0 ? S.who : A.me, all = flat(), self = me === A.me;
   var gave = all.filter(function (o) { return o.t.requester === me && o.t.lead !== me; }), got = all.filter(function (o) { return o.t.lead === me || o.t.sub === me; });
-  var appr = all.filter(function (o) { return o.t.status === '승인대기' && o.p.approver === me; });
-  var open = function (x) { return x.filter(function (o) { return o.t.status !== '완료'; }).length; }, tab = S.tab = S.tab || 'sum', L = tab === 'gave' ? gave : got;
+  var appr = all.filter(function (o) { return o.t.status === '승인대기' && apv(o.p, o.t) === me; });
+  var open = function (x) { return x.filter(function (o) { return o.t.status !== '완료'; }).length; }, tab = S.tab = S.tab || 'sum', ordr = gave.filter(function (o) { return o.t.lead ? order(me, o.t.lead) : isLead(me); }), coop = gave.filter(function (o) { return ordr.indexOf(o) < 0; });
+  if (tab === 'gave' && !isLead(me)) tab = S.tab = 'coop';
+  var L = tab === 'gave' ? ordr : tab === 'coop' ? coop : got, sent = tab === 'gave' || tab === 'coop', apT = tab === (isLead(me) ? 'gave' : 'coop');
   var shown = L.filter(function (o) { return hit(o, S.flt); }).sort(byDue), body = [];
   var sec = function (title, rows, side, extra) { return h('section', { style: 'margin-top:20px' }, h('div.bar', { style: 'margin-bottom:9px;justify-content:flex-start' }, title, extra), h('div.card', null, rows.map(function (o) { return workRow(o, side); }))); };
   if (tab === 'sum') body = vPerson(me);
-  else if (tab === 'gave') {
-    if (appr.length && !S.flt) body.push(sec(h('h2', null, '승인이 필요한 일 ', h('span.n', null, appr.length)), appr.sort(byDue), 'appr'));
-    if (!S.flt) shown = shown.filter(function (o) { return !appr.some(function (a) { return a.t === o.t; }); });
+  else if (sent) {
+    if (apT && appr.length && !S.flt) body.push(sec(h('h2', null, '승인이 필요한 일 ', h('span.n', null, appr.length)), appr.sort(byDue), 'appr'));
+    if (apT && !S.flt) shown = shown.filter(function (o) { return !appr.some(function (a) { return a.t === o.t; }); });
     var ids = []; L.forEach(function (o) { if (ids.indexOf(o.t.lead) < 0) ids.push(o.t.lead); });
     ids.map(function (id) { return { id: id, a: L.filter(function (o) { return o.t.lead === id; }), s: shown.filter(function (o) { return o.t.lead === id; }) }; }).filter(function (g) { return g.s.length; })
       .sort(function (a, b) { var bad = function (g) { return g.a.filter(function (o) { return isLate(o.t) || o.t.status === '막힘'; }).length; }; return bad(b) - bad(a) || (nm(a.id) < nm(b.id) ? -1 : 1); })
@@ -14991,17 +15379,17 @@ function vMine() {
     var go1 = S.flt ? [] : shown.filter(function (o) { return ready(o.p, o.t); });
     if (go1.length) { body.push(sec(h('h2', null, '지금 시작할 수 있어요 ', h('span.n', null, go1.length)), go1, 'go')); shown = shown.filter(function (o) { return go1.indexOf(o) < 0; }); }
     var end = plus(A.today, 6 - (toD(A.today).getUTCDay() + 6) % 7);
-    [['마감 지남', function (t) { return isLate(t); }], ['오늘까지', function (t) { return t.due === A.today; }], ['이번 주', function (t) { return t.due > A.today && t.due <= end; }], ['그 이후', function (t) { return t.due > end; }], ['마감 미정', function (t) { return !t.due; }]].forEach(function (g) {
+    [['마감 지남', function (t) { return isLate(t); }], ['ASAP', function (t) { return t.asap; }], ['오늘까지', function (t) { return t.due === A.today; }], ['이번 주', function (t) { return t.due > A.today && t.due <= end; }], ['그 이후', function (t) { return t.due > end; }], ['마감 미정', function (t) { return !t.due && !t.asap; }]].forEach(function (g) {
       var r = shown.filter(function (o) { return o.t.status !== '완료' && g[1](o.t); }); if (r.length) body.push(sec(h('h2', null, g[0] + ' ', h('span.n', null, r.length)), r, 'got'));
     });
     var dn = shown.filter(function (o) { return o.t.status === '완료'; }).sort(function (a, b) { return a.t.done_at < b.t.done_at ? 1 : -1; }); if (dn.length) body.push(sec(h('h2', null, '완료 ', h('span.n', null, dn.length)), dn, 'got'));
   }
   var list = A.team.filter(function (m) { return A.scope.indexOf(m.id) >= 0 && (m.on || m.id === me); }), who = null;
   if (list.length > 1) { who = h('select.f', { k: 'who', style: 'width:auto;min-height:40px', 'aria-label': '누구의 업무를 볼까요', onchange: function (e) { S.who = e.target.value; S.flt = ''; draw(); } }, list.map(function (m) { return h('option', { value: m.id }, m.name + (m.id === A.me ? ' (나)' : '')); })); who.value = me; }
-  var none = S.flt ? "'" + S.flt + "' 상태인 일이 없어요." : tab === 'gave' ? (L.length ? '맡긴 일이 모두 끝났어요.' : '아직 맡긴 일이 없어요. [+ 업무 요청]으로 맡기면 여기서 진행 상황을 볼 수 있어요.') : (L.length ? '받은 일을 모두 끝냈어요.' : '아직 받은 일이 없어요.');
+  var none = S.flt ? "'" + S.flt + "' 상태인 일이 없어요." : sent ? (L.length ? '요청한 일이 모두 끝났어요.' : tab === 'gave' ? '아직 요청한 일이 없어요. [+ 업무 요청]으로 보내면 여기서 진행 상황을 볼 수 있어요.' : '아직 협조를 요청한 일이 없어요. [+ ' + askName() + ']으로 보내면 여기서 진행 상황을 볼 수 있어요.') : (L.length ? '받은 일을 모두 끝냈어요.' : '아직 받은 일이 없어요.');
   return h('div.wrap', null,
-    h('div.bar', null, tabs(), h('div.btns', null, who, A.admin && h('button.b2', { k: 'ppl', onclick: function () { go('people'); } }, '파트 설정'), h('button.b2', { k: 'rf', onclick: refresh }, '새로고침'), h('button.b1', { k: 'req', onclick: function () { reqForm(); } }, '+ 업무 요청'))),
-    h('div.bar', { style: 'margin-top:18px' }, h('div.seg', null, [['sum', '한눈에 보기'], ['got', '받은 일', got], ['gave', '맡긴 일', gave]].map(function (v) { return h('button', { k: 'm' + v[0], 'aria-pressed': tab === v[0] ? 'true' : 'false', onclick: function () { S.tab = v[0]; S.flt = ''; remember(); draw(); } }, v[1] + (v[2] ? ' ' + open(v[2]) : '')); })),
+    h('div.bar', null, tabs(), h('div.btns', null, who, A.admin && h('button.b2', { k: 'ppl', onclick: function () { go('people'); } }, '파트 설정'), h('button.b2', { k: 'rf', onclick: refresh }, '새로고침'), h('button.b1', { k: 'req', onclick: function () { reqForm(); } }, '+ ' + askName()))),
+    h('div.bar', { style: 'margin-top:18px' }, h('div.seg', null, [['sum', '한눈에 보기'], ['got', '받은 일', got]].concat(isLead(me) ? [['gave', '요청한 일', ordr]] : [], !top1(me) || coop.length ? [['coop', '업무 협조 요청', coop]] : []).map(function (v) { return h('button', { k: 'm' + v[0], 'aria-pressed': tab === v[0] ? 'true' : 'false', onclick: function () { S.tab = v[0]; S.flt = ''; remember(); draw(); } }, v[1] + (v[2] ? ' ' + open(v[2]) : '')); })),
       tab !== 'sum' && h('div.btns', { style: 'gap:6px' }, FL.map(function (f) { var c = L.filter(function (o) { return hit(o, f); }).length, on = S.flt === f; return h('button.pill.sm' + (f === '지연' && c ? '.hot' : ''), { k: 'f' + f, disabled: !c && !on, 'aria-pressed': on ? 'true' : 'false', onclick: function () { S.flt = on ? '' : f; draw(); } }, f + ' ' + c); }))),
     !self && h('p.sub', { style: 'margin-top:12px' }, nm(me) + ' 님의 업무를 보고 있어요.'),
     body.length ? body : h('div.card', { style: 'margin-top:20px' }, h('div.empty', null, none)));
@@ -15012,26 +15400,24 @@ function vReq(f) {
   var save = function () {
     var name = (D.rn || '').trim();
     if (!name || !f.lead) { S.err = !name ? '무슨 일인지 적어주세요.' : '담당자를 골라주세요.'; focusNext = !name ? 'rn' : 'rl'; draw(); return; }
-    send('t_new', { id: uid(), pid: f.pid, phase: f.pid ? f.phase : '', name: name, lead: f.lead, start: D.rst || '', due: D.rd || '', brief: D.rb || '', appr: f.appr }, function () { S.tab = f.lead === A.me ? 'got' : 'gave'; S.who = A.me; S.flt = ''; go('mine', { pid: null, toast: f.lead === A.me ? '등록했어요.' : nm(f.lead) + ' 님의 받은 일에 들어갔어요.' }); }); draw();
+    send('t_new', { id: uid(), pid: f.pid, phase: f.pid ? f.phase : '', name: name, lead: f.lead, start: D.rst || '', due: D.asrd ? 'ASAP' : D.rd || '', brief: D.rb || '', appr: f.appr }, function () { S.tab = f.lead === A.me ? 'got' : order(A.me, f.lead) ? 'gave' : 'coop'; S.who = A.me; S.flt = ''; go('mine', { pid: null, toast: f.lead === A.me ? '등록했어요.' : nm(f.lead) + ' 님의 받은 일에 들어갔어요.' }); }); draw();
   };
   var sel = function (k, v, opts, on) { var s = h('select.f', { k: k, onchange: function (e) { on(e.target.value); draw(); } }, opts.map(function (o) { return h('option', { value: o[0] }, o[1]); })); s.value = v; return s; };
-  return h('div', { style: 'max-width:680px' }, h('button.tx', { k: 'back', onclick: back }, '← 내 업무'), h('h1', { style: 'margin-bottom:14px' }, '업무 요청'),
-    h('div.rule', null, h('b', null, '소통은 얼굴로, 추적만 시스템으로'), h('p', null, '5분 안에 끝나는 일은 직접 말로 부탁하세요. 마감이 내일 이후이거나 파일이 오가는 일만 여기에 남겨요.')),
+  return h('div', { style: 'max-width:680px' }, h('button.tx', { k: 'back', onclick: back }, '← 내 업무'), h('h1', { style: 'margin-bottom:14px' }, askName()),
+    h('div.rule', null, h('b', null, '소통은 얼굴 보고 설명, 추적만 시스템으로'), h('ul', null, h('li', null, '당일 끝내야 하는 일은 직접 얼굴 보고 말로 전달해주세요'), h('li', null, '설명이 글로는 애매할 수 있다면 직접 얼굴 보고 설명해주세요'))),
     h('div.card.form', { style: 'margin-top:14px' },
       h('label', null, h('span.lb', null, '무슨 일인가요?'), inp('input.f', 'rn', { maxlength: 120, placeholder: '예: 외부몰 신년 세일 배너 문구 확인' })),
-      h('div.g2', null, h('label', null, h('span.lb', null, '담당자'), people('rl', f.lead, function (v) { f.lead = v; }, '골라주세요')), h('label', null, h('span.lb', null, '시작일'), inp('input.f', 'rst', { type: 'date' })), h('label', null, h('span.lb', null, '종료일 (마감)'), inp('input.f', 'rd', { type: 'date', min: A.today }))),
+      h('div.g2', null, h('label', null, h('span.lb', null, '담당자'), people('rl', f.lead, function (v) { f.lead = v; draw(); }, '골라주세요'), f.lead && f.lead !== A.me && h('span.sub', { style: 'display:block;margin-top:5px' }, nm(f.lead) + ' 님에게 ' + ("'" + askWord(A.me, f.lead) + "'으로 보여요."))), h('label', null, h('span.lb', null, '시작일'), inp('input.f', 'rst', { type: 'date' })), h('label', null, h('span.lb', null, '종료일 (마감)'), h('span.dw', null, D.asrd ? h('span.f.aso', null, '가능한 빨리') : inp('input.f', 'rd', { type: 'date', min: A.today }), asapBtn('rdas', D.asrd, function (e) { e.preventDefault(); D.asrd = !D.asrd; draw(); })))),
       h('label', null, h('span.lb', null, '요청사항'), inp('textarea.f', 'rb', { rows: 4, maxlength: 5000, placeholder: '무엇을, 어디까지, 참고할 것은 무엇인지 적어주세요' })),
-      h('div.g2', null, h('label', null, h('span.lb', null, '프로젝트 (선택)'), sel('rp', f.pid, [['', '프로젝트 없이 단건으로']].concat(A.projects.map(function (p) { return [p.id, p.name]; })), function (v) { f.pid = v; var q = A.projects.filter(function (p) { return p.id === v; })[0]; f.phase = q ? q.phases[0] : ''; })),
-        P && h('label', null, h('span.lb', null, '스텝'), sel('rh', f.phase, P.phases.map(function (x) { return [x, x]; }), function (v) { f.phase = v; }))),
-      h('label.ck', null, h('input', { type: 'checkbox', k: 'ra', checked: f.appr, onchange: function (e) { f.appr = e.target.checked; } }), P ? '승인자(' + nm(P.approver) + ') 확인 후 완료' : '내가 확인한 뒤에 완료 처리'),
+      h('label.ck', null, h('input', { type: 'checkbox', k: 'ra', checked: f.appr, onchange: function (e) { f.appr = e.target.checked; } }), h('span', null, '담당자가 끝내면 내가 확인하고 완료할게요', h('small', { style: 'display:block;margin-top:1px;font-size:13px;color:#6e6e73' }, '체크하지 않으면 담당자가 끝내는 즉시 완료돼요.'))),
       errBox()),
     h('div.btns', { style: 'margin-top:16px' }, h('button.b1', { k: 'rs', disabled: busy(), onclick: save }, busy() ? '보내는 중' : '요청하기'), h('button.b2', { k: 'rx', onclick: back }, '취소')));
 }
 function owner(id, sub) { return h('span.who' + (sub ? '.sb' : ''), null, h('i', { 'aria-hidden': 'true' }, nm(id).slice(0, 1)), nm(id)); }
 function taskRow(p, t, no) {
   var d = dday(t), m = [];
-  if (t.start) m.push(rtxt({ a: t.start, b: t.due }));
-  if (t.links.length) m.push('링크 ' + t.links.length); if (t.cm.length) m.push('코멘트 ' + t.cm.length);
+  if (t.start) m.push(t.asap ? md(t.start) + ' – ASAP' : rtxt({ a: t.start, b: t.due }));
+  if (t.links.length) m.push('링크 ' + t.links.length); if (t.cm.length) m.push('코멘트 ' + t.cm.length); if (t.slip) m.push(slipN(t));
   return h('button.row' + (t.id === S.tid ? '.on' : ''), { k: 't:' + t.id, onclick: function () { openTask(t.id, 't:' + t.id); } }, h('span.no' + (no ? '' : '.w'), null, no || tno(p, t)), chipT(p, t),
     h('span.grow', null, h('b', null, t.name), hold(p, t) && h('span', { style: 'display:block;font-size:13px;color:#6e6e73' }, '앞 업무: ' + names(waits(p, t))), chNote(p, t) && h('span.why', null, chNote(p, t)), t.status === '막힘' && h('span.why', null, t.block)),
     m.length > 0 && h('span.sub', null, m.join(' · ')), t.lead ? owner(t.lead) : h('span.none', null, '담당자 없음'), t.sub && owner(t.sub, true), h('span.dd.' + (d.c || 'z'), null, d.l));
@@ -15039,13 +15425,13 @@ function taskRow(p, t, no) {
 function addForm(p, ph) {
   var save = function () {
     var name = (D.an || '').trim(); if (!name) { S.err = '태스크 이름을 적어주세요.'; focusNext = 'an'; draw(); return; }
-    send('t_new', { pid: p.id, id: uid(), phase: ph, name: name, lead: D.al || '', start: D.ast || '', due: D.ad || '' }, function () { D.an = ''; focusNext = 'an'; }); draw();
+    send('t_new', { pid: p.id, id: uid(), phase: ph, name: name, lead: D.al || '', start: D.ast || '', due: D.asad ? 'ASAP' : D.ad || '' }, function () { D.an = ''; focusNext = 'an'; }); draw();
   };
   return h('div', { style: 'padding:14px 16px;border-top:1px solid #f0f0f3' },
     h('div.g2', null, h('label', { style: 'grid-column:1/-1' }, h('span.lb', null, '태스크 이름'), inp('input.f', 'an', { maxlength: 120, onkeydown: function (e) { if (e.key === 'Enter' && !e.isComposing && !busy()) save(); } })),
       h('label', null, h('span.lb', null, '담당자'), people('al', D.al, function (v) { D.al = v; }, '미정')),
       h('label', null, h('span.lb', null, '시작일'), inp('input.f', 'ast', { type: 'date' })),
-      h('label', null, h('span.lb', null, '종료일 (마감)'), inp('input.f', 'ad', { type: 'date' }))),
+      h('label', null, h('span.lb', null, '종료일 (마감)'), h('span.dw', null, D.asad ? h('span.f.aso', null, '가능한 빨리') : inp('input.f', 'ad', { type: 'date' }), asapBtn('adas', D.asad, function (e) { e.preventDefault(); D.asad = !D.asad; draw(); })))),
     h('div', { style: 'margin-top:8px' }, errBox()),
     h('div.btns', { style: 'margin-top:8px' }, h('button.b1', { k: 'as', disabled: busy(), onclick: save }, busy() ? '저장 중' : '추가'), h('button.b2', { k: 'ac', onclick: function () { S.add = null; S.err = ''; D = {}; draw(); } }, '닫기')));
 }
@@ -15087,20 +15473,20 @@ function flow(p) {
     L.slice().sort(function (a, b) { return lv[a.id] - lv[b.id]; }).map(function (t) {
       var d = dday(t), q = pos[t.id];
       return h('button.fc' + (ready(p, t) ? '.rd' : '') + (d.late || t.status === '막힘' || chNote(p, t) && t.status !== '완료' ? '.bad' : '') + (t.id === S.tid ? '.on' : ''), { k: 'c:' + t.id, title: t.name, style: 'left:' + q.x + 'px;top:' + q.y + 'px;width:' + W + 'px;height:' + H + 'px', onclick: function () { openTask(t.id, 'c:' + t.id); } },
-        h('b', null, h('span.fn', null, tno(p, t)), t.name), h('span.m', null, chipT(p, t), t.appr && t.status !== '완료' && t.status !== '승인대기' && h('small', null, '승인')), h('span.m', null, h('small', null, t.lead ? nm(t.lead) : '담당자 없음'), h('small', { style: d.late ? 'color:#a3231b;font-weight:700' : '' }, t.due ? md(t.due) : '')));
+        h('b', null, h('span.fn', null, tno(p, t)), t.name), h('span.m', null, chipT(p, t), t.appr && t.status !== '완료' && t.status !== '승인대기' && h('small', { title: '승인: ' + nm(apv(p, t)) }, '승인')), h('span.m', null, h('small', null, t.lead ? nm(t.lead) : '담당자 없음'), h('small', { style: d.late ? 'color:#a3231b;font-weight:700' : '' }, t.asap ? 'ASAP' : t.due ? md(t.due) : '')));
     }))), h('p.sub', { style: 'margin-top:8px' }, '같은 세로줄의 업무는 동시에 진행할 수 있어요. 초록 선은 이미 넘어간 업무예요.'), rest];
 }
 function vDetail(p) {
   var c = pct(p), L = p.tasks.filter(isLate).length;
   var linked = p.tasks.some(function (t) { return t.prev.length; }), dv = linked ? S.dv : 'list', od = p.open ? diff(p.open, A.today) : null, rn = p.tasks.filter(function (t) { return ready(p, t); }).length;
   return h('div.wrap.wide', null,
-    h('button.tx', { k: 'back', onclick: function () { go(S.up, { pid: null }); } }, S.up === 'home' ? '← 전체 현황' : S.up === 'mine' ? '← 내 업무' : '← 프로젝트 목록'),
+    h('button.tx', { k: 'back', onclick: function () { go(S.up, { pid: null }); } }, S.up === 'home' ? '← ' + homeName() : S.up === 'mine' ? '← 내 업무' : '← 프로젝트 목록'),
     h('div.bar', { style: 'align-items:flex-start' },
-      h('div', { style: 'flex:1 1 300px;min-width:0' }, h('h1', null, p.name), h('p.sub', { style: 'margin-top:6px' }, h('span.tag', null, p.cat), ' ', dot(p.start) + ' – ' + dot(p.end) + ' · 책임자 ' + nm(p.po) + ' · 승인자 ' + nm(p.approver)), p.open && h('p.sub', null, h('b', { style: 'color:#1d1d1f' }, '오픈 ' + dot(p.open) + (od > 0 ? ' (D-' + od + ')' : od === 0 ? ' (오늘)' : '')), p.close ? ' · 행사 종료 ' + dot(p.close) : ''), h('p.sub', null, '멤버 ' + p.members.length + '명: ' + p.members.map(nm).join(', '))),
-      h('div.btns', null, h('button.b2', { k: 'rf', onclick: refresh }, '새로고침'), p.mgr && h('button.b2', { k: 'tps', onclick: function () { S.tpl = !S.tpl; S.err = ''; D.tn = p.name; focusNext = 'tn'; draw(); } }, '템플릿으로 저장'), p.mgr && h('button.b2', { k: 'ed', onclick: function () { editForm(p); } }, '프로젝트 수정'))),
-    S.tpl && h('div.card', { style: 'margin-top:14px;padding:16px 20px' }, h('label', null, h('span.lb', null, '템플릿 이름'), inp('input.f', 'tn', { maxlength: 60, style: 'max-width:360px' })), h('p.sub', { style: 'margin-top:6px' }, '태스크, 담당자, 앞뒤 연결, 완료 조건을 저장해요. 마감일은 오픈일에서 며칠 전인지로 저장돼요.'), h('div', { style: 'margin-top:6px' }, errBox()),
+      h('div', { style: 'flex:1 1 300px;min-width:0' }, h('h1', null, p.name), h('p.sub', { style: 'margin-top:6px' }, h('span.tag', null, p.cat), ' ', dot(p.start) + ' – ' + dot(p.end) + ' · 책임자 ' + nm(p.po) + (p.spo ? ' · 서브책임자 ' + nm(p.spo) : '')), p.open && h('p.sub', null, h('b', { style: 'color:#1d1d1f' }, '오픈 ' + dot(p.open) + (od > 0 ? ' (D-' + od + ')' : od === 0 ? ' (오늘)' : '')), p.close ? ' · 행사 종료 ' + dot(p.close) : ''), h('p.sub', null, '멤버 ' + p.members.length + '명: ' + p.members.map(nm).join(', '))),
+      h('div.btns', null, h('button.b2', { k: 'rf', onclick: refresh }, '새로고침'), p.mgr && isLead(A.me) && h('button.b2', { k: 'tps', onclick: function () { S.tpl = !S.tpl; S.err = ''; D.tn = p.name; focusNext = 'tn'; draw(); } }, '템플릿으로 저장'), p.mgr && h('button.b2', { k: 'ed', onclick: function () { editForm(p); } }, '프로젝트 수정'))),
+    S.tpl && h('div.card', { style: 'margin-top:14px;padding:16px 20px' }, h('label', null, h('span.lb', null, '템플릿 이름'), inp('input.f', 'tn', { maxlength: 60, style: 'max-width:360px' })), h('p.sub', { style: 'margin-top:6px' }, '태스크, 담당자, 앞뒤 연결, 완료 조건을 저장해요. ' + (p.open ? '종료일은 오픈일에서 며칠 전인지로 저장돼요.' : '날짜 대신 태스크마다 걸리는 일수로 저장돼요.')), h('div', { style: 'margin-top:6px' }, errBox()),
       h('div.btns', { style: 'margin-top:10px' }, h('button.b1', { k: 'tpy', disabled: busy(), onclick: function () { send('tpl_save', { pid: p.id, name: D.tn || '' }, function () { S.tpl = false; S.toast = '저장했어요. 새 프로젝트를 만들 때 고를 수 있어요.'; }); draw(); } }, '저장'), h('button.b2', { k: 'tpn', onclick: function () { S.tpl = false; S.err = ''; draw(); } }, '취소'))),
-    p.hyp && h('div.card.hy', null, h('b', null, '가설'), h('span', null, p.hyp)),
+    goalCard(p),
     h('div.card', { style: 'margin-top:14px;padding:18px 20px' },
       h('div.bar', null, h('div', null, h('span', { style: 'font-size:30px;font-weight:700;letter-spacing:-0.03em' }, c + '%'), h('span.sub', { style: 'margin-left:10px' }, '완료 ' + cnt(p, '완료') + ' / 전체 ' + p.tasks.length)),
         h('div.cnt', null, ['진행', '승인대기', '막힘', '대기'].map(function (s) { return h('span', null, h('i', { style: 'background:' + DOT[ST.indexOf(s)] }), s + ' ' + (s === '대기' ? cnt(p, s) - rn : cnt(p, s))); }), rn > 0 && h('span', { style: 'color:#0062c4' }, h('i', { style: 'background:#fff;box-shadow:inset 0 0 0 2px #0071e3' }), '시작 가능 ' + rn), h('span', { style: L ? 'color:#a3231b' : '' }, h('i', { style: 'background:#d23b30' }), '지연 ' + L))),
@@ -15121,7 +15507,7 @@ function vDetail(p) {
 
 /* ── 태스크 상세창 ────────────────────────────────────── */
 function vPanel(p, t) {
-  var me = A.me, mine = t.lead === me || t.sub === me, appr = p.approver === me, can = p.mgr || t.created_by === me, d = dday(t), acts = [], hint = '', wait = busy();
+  var me = A.me, mine = t.lead === me || t.sub === me, appr = apv(p, t) === me, can = p.mgr || t.created_by === me, dlk = mine && !!p.spo && p.spo === me && !p.own && !!t.due && t.status !== '완료', canx = can && !(dlk && t.ext && t.ext.who === me), d = dday(t), acts = [], hint = '', wait = busy();
   var act = function (l, op, prim) { acts.push(h(prim ? 'button.b1' : 'button.b2', { k: 'ac' + op, disabled: wait, onclick: function () { send(op, { tid: t.id }); draw(); } }, l)); };
   var ask = function (l, op) { acts.push(h('button.b2', { k: 'as' + op, disabled: wait, onclick: function () { S.ask = op; S.err = ''; D.why = ''; focusNext = 'why'; draw(); } }, l)); };
   var W = waits(p, t), N = nexts(p, t), ch = changed(p, t), cross = crosses(p, t);
@@ -15131,19 +15517,24 @@ function vPanel(p, t) {
     if (t.status === '진행' && W.length) ask('막혔어요', 'block');
     else if (t.status === '진행') { act(t.appr ? '승인 요청' : '완료하기', 'finish', 1); ask('막혔어요', 'block'); }
     if (t.status === '막힘') act('막힘 해제', 'unblock', 1);
+    if ((!can || dlk) && t.due && t.due !== 'ASAP' && !t.asap && t.status !== '완료' && t.status !== '승인대기' && !t.ext) acts.push(h('button.b2', { k: 'asext', disabled: wait, onclick: function () { S.ask = 'ext'; S.err = ''; D.why = ''; D.xto = ''; focusNext = 'xto'; draw(); } }, '마감 연장 요청'));
     if (t.status === '완료') { if (N.length) ask('다시 진행으로', 'reopen'); else act('다시 진행으로', 'reopen'); }
   }
-  if (t.status === '승인대기') { if (appr) { if (!W.length) act('승인하고 완료', 'approve', 1); ask('수정 요청', 'reject'); } else hint = nm(p.approver) + ' 님의 확인을 기다리고 있어요.'; }
+  if (t.status === '승인대기') { if (appr) { if (!W.length) act('승인하고 완료', 'approve', 1); ask('수정 요청', 'reject'); } else hint = nm(apv(p, t)) + ' 님의 확인을 기다리고 있어요.'; }
   else if (!mine) hint = t.lead || t.sub ? '상태는 담당자(' + [t.lead, t.sub].filter(Boolean).map(nm).join(', ') + ')만 바꿀 수 있어요.' : '담당자를 정하면 그 사람이 상태를 바꿀 수 있어요.';
   if (hold(p, t)) hint = '앞 업무가 끝나면 시작할 수 있어요: ' + names(W) + (mine ? '' : '. ' + hint);
-  var ASK = { block: ['무엇 때문에 막혔나요?', '예: 모델 일정이 밀려 추가 촬영일이 필요해요'], reject: ['무엇을 고치면 될까요?', '예: 카피를 조금 더 크게'], reopen: ['왜 다시 진행하나요? 다음 담당자도 볼 수 있어요.', '예: 할인율이 바뀌어 배너를 고쳐요'], back: ['무엇을 고치면 될까요?', '예: 모바일 배너의 할인율이 기획서와 달라요'] };
-  var askBox = function () { var B = ASK[S.ask]; return h('div', null, h('label', null, h('span.lb', null, B[0]), inp('textarea.f', 'why', { rows: 2, maxlength: 500, placeholder: B[1] })),
-    h('div.btns', { style: 'margin-top:8px' }, h('button.b1', { k: 'aks', disabled: wait, onclick: function () { send(S.ask, { tid: t.id, why: D.why || '', prev: S.bk }, function () { S.ask = null; delete D.why; }); draw(); } }, '보내기'), h('button.b2', { k: 'akc', onclick: function () { S.ask = null; S.err = ''; draw(); } }, '취소'))); };
+  var ASK = { block: ['무엇 때문에 막혔나요?', '예: 모델 일정이 밀려 추가 촬영일이 필요해요'], reject: ['무엇을 고치면 될까요?', '예: 카피를 조금 더 크게'], reopen: ['왜 다시 진행하나요? 다음 담당자도 볼 수 있어요.', '예: 할인율이 바뀌어 배너를 고쳐요'], back: ['무엇을 고치면 될까요?', '예: 모바일 배너의 할인율이 기획서와 달라요'], ext: ['왜 더 필요한가요?', '예: 행사 상품이 20개 늘어 등록에 이틀 더 필요해요'], ext_no: ['왜 어려운가요? 담당자가 볼 수 있어요.', '예: 카카오 발송일이 정해져 있어 미룰 수 없어요'], due: ['왜 미루나요? 코멘트에 함께 남아요.', '예: 주력 상품이 추가돼 이틀 더 필요해요'] };
+  /* 마감을 to로 미루면 더 먼저 끝나야 하는 다음 업무가 있는지 알려준다 */
+  var bump = function (to) { var L = N.filter(function (x) { return x.status !== '완료' && x.due && x.due <= to; }); return L.length > 0 && h('p.warnb', { style: 'margin-bottom:10px' }, '다음 업무의 마감도 함께 확인해 주세요: ' + L.map(function (x) { return x.name + '(' + md(x.due) + ')'; }).join(', ')); };
+  var askBox = function () { var B = ASK[S.ask]; return h('div', null, S.ask === 'ext' && h('label', { style: 'display:block;margin-bottom:10px' }, h('span.lb', null, '언제까지 끝낼 수 있나요? (지금 마감 ' + md(t.due) + ')'), inp('input.f', 'xto', { type: 'date', min: plus(t.due, 1), onchange: function (e) { D.xto = e.target.value; draw(); } })), D.edue !== 'ASAP' && (S.ask === 'ext' ? D.xto : S.ask === 'due' ? D.edue : '') > (t.due || '') && bump(S.ask === 'ext' ? D.xto : D.edue), h('label', null, h('span.lb', null, B[0]), inp('textarea.f', 'why', { rows: 2, maxlength: 500, placeholder: B[1] })),
+    h('div.btns', { style: 'margin-top:8px' }, h('button.b1', { k: 'aks', disabled: wait, onclick: function () { var a = S.ask; send(a === 'due' ? 't_edit' : a, a === 'due' ? { tid: t.id, field: 'due', value: D.edue || '', why: D.why || '' } : { tid: t.id, why: D.why || '', prev: S.bk, to: D.xto || '' }, function () { S.ask = null; delete D.why; delete D.xto; delete D.edue; }); draw(); } }, S.ask === 'due' ? '마감일 바꾸기' : '보내기'), h('button.b2', { k: 'akc', onclick: function () { S.ask = null; S.err = ''; delete D.edue; draw(); } }, '취소'))); };
   var card = function (x, side) {
     var o = x.links.filter(function (l) { return l.kind === 'out'; }), dd = dday(x);
     return h('div.lk', null, h('button.t', { k: 'g' + side + x.id, onclick: function () { flush(); openTask(x.id, S.from); } }, chipT(p, x), h('span', null, x.name)),
-      h('p.sub', null, (x.lead ? nm(x.lead) + (part(x.lead) ? ' · ' + part(x.lead) : '') : '담당자 없음') + (x.due ? ' · 마감 ' + md(x.due) : '') + (dd.late ? ' · ' + dd.l : '')),
+      h('p.sub', null, (x.lead ? nm(x.lead) + (part(x.lead) ? ' · ' + part(x.lead) : '') : '담당자 없음') + (x.asap ? ' · 마감 ASAP' : x.due ? ' · 마감 ' + md(x.due) : '') + (dd.late ? ' · ' + dd.l : '')),
       side === 'p' && o.map(function (l) { return h('div.ln', null, /^https?:\/\//i.test(l.url) ? h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, '산출물: ' + l.title) : l.title); }),
+      side === 'p' && !o.length && x.out && h('p.sub', null, '받을 산출물: ' + x.out),
+      side === 'n' && t.out && prevs(p, x).indexOf(t) >= 0 && h('p.sub', null, '넘길 산출물: ' + t.out),
       side === 'p' && x.status !== '완료' && x.due && t.due && x.due > t.due && h('p.sub', { style: 'color:#a03c00' }, '이 업무보다 마감이 늦어요.'),
       side === 'p' && mine && x.status === '완료' && t.status !== '완료' && (S.ask === 'back' && S.bk === x.id ? h('div', { style: 'margin-top:8px' }, askBox(), errBox()) : h('button.tx', { k: 'bk' + x.id, style: 'min-height:32px', disabled: wait, onclick: function () { S.ask = 'back'; S.bk = x.id; S.err = ''; D.why = ''; focusNext = 'why'; draw(); } }, '이 업무에 수정 요청')));
   };
@@ -15177,13 +15568,15 @@ function vPanel(p, t) {
         h('div.btns', { style: 'margin-top:8px' }, h('button.b1', { k: 'ls', disabled: wait, onclick: function () { send('link', { tid: t.id, kind: kind, url: (D.lu || '').trim(), title: D.lt || '' }, function () { S.link = null; delete D.lu; delete D.lt; }); draw(); } }, '올리기'), h('button.b2', { k: 'lc', onclick: function () { S.link = null; S.err = ''; draw(); } }, '취소')))
         : h('button.tx', { k: 'lo' + kind, onclick: function () { S.link = kind; S.err = ''; delete D.lu; delete D.lt; focusNext = 'lu'; draw(); } }, '+ 링크 추가')));
   };
-  var ck = function (field, on, label) { return h('label.ck', null, h('input', { type: 'checkbox', k: 'c' + field, checked: on, disabled: !can || wait || (on && !p.mgr), onchange: function (e) { edit(field, e.target.checked); draw(); } }), label); };
+  var ck = function (field, on, label) { return h('label.ck', null, h('input', { type: 'checkbox', k: 'c' + field, checked: on, disabled: !can || wait || (on && !(field === 'need_appr' ? p.own : p.mgr)), onchange: function (e) { edit(field, e.target.checked); draw(); } }), label); };
   return [h('div.sc', { onclick: closeTask }), h('div.pn', { role: 'dialog', 'aria-modal': 'true', 'aria-label': t.name, id: 'pn' },
-    h('div.bar', { style: 'flex-wrap:nowrap' }, p.id && S.screen !== 'detail' ? h('button.tx', { k: 'gp', style: 'text-align:left', onclick: function () { go('detail', { pid: p.id }); } }, p.name + ' · ' + t.phase + ' →') : h('span.sub', null, p.id ? '스텝 ' + (p.phases.indexOf(t.phase) + 1) + ' ' + t.phase + ' · 태스크 ' + tno(p, t).split('-')[1] : '단건 업무'), h('button.x', { k: 'close', 'aria-label': '닫기', onclick: closeTask }, h('span', { 'aria-hidden': 'true', style: 'font-size:22px;line-height:1' }, '✕'))),
+    h('div.bar', { style: 'flex-wrap:nowrap' }, p.id && S.screen !== 'detail' ? h('button.tx', { k: 'gp', style: 'text-align:left', onclick: function () { go('detail', { pid: p.id }); } }, p.name + ' · ' + t.phase + ' →') : h('span.sub', null, p.id ? '스텝 ' + (p.phases.indexOf(t.phase) + 1) + ' ' + t.phase + ' · 태스크 ' + tno(p, t).split('-')[1] : '프로젝트 외 요청'), h('button.x', { k: 'close', 'aria-label': '닫기', onclick: closeTask }, h('span', { 'aria-hidden': 'true', style: 'font-size:22px;line-height:1' }, '✕'))),
     can ? text('textarea.ttl', 'name', { rows: 1, maxlength: 120, 'aria-label': '태스크 이름' }) : h('p.ttl', null, t.name),
-    h('div.box', null, h('div.btns', null, chipT(p, t), t.status !== '완료' && h('span.dd.' + (d.c || 'z'), null, d.l)),
+    h('div.box', null, h('div.btns', null, chipT(p, t), t.status !== '완료' && h('span.dd.' + (d.c || 'z'), null, d.l), t.slip > 0 && h('span.dd.warn', null, slipN(t))),
       t.status === '막힘' && h('p.val', { style: 'color:#a03c00' }, t.block),
       !S.ask && acts.length > 0 && h('div.btns', null, acts),
+      t.ext && t.status !== '완료' && h('div.ext', null, h('b', null, '마감 연장 요청 ' + md(t.due) + ' → ' + md(t.ext.to)), h('span', null, nm(t.ext.who) + ': ' + t.ext.why), canx && bump(t.ext.to),
+        !S.ask && (canx || t.ext.who === me) && h('div.btns', null, canx && h('button.b1', { k: 'acext_ok', disabled: wait, onclick: function () { send('ext_ok', { tid: t.id }); draw(); } }, '수락'), canx && h('button.b2', { k: 'asext_no', disabled: wait, onclick: function () { S.ask = 'ext_no'; S.err = ''; D.why = ''; focusNext = 'why'; draw(); } }, '거절'), !canx && h('button.b2', { k: 'acext_x', disabled: wait, onclick: function () { send('ext_x', { tid: t.id }); draw(); } }, '요청 취소')), !canx && h('span', null, nm(p.po) + ' 님의 답을 기다리고 있어요.')),
       ch && h('p.warnb', null, chNote(p, t)),
       S.ask && S.ask !== 'back' && askBox(),
       hint && h('p.note', null, hint), S.ask !== 'back' && errBox()),
@@ -15192,12 +15585,23 @@ function vPanel(p, t) {
       h('label', null, h('span.lb', null, '담당 (정)'), people('elead', t.lead, function (v) { edit('lead', v); }, p.id ? '미정' : null)),
       h('label', null, h('span.lb', null, '담당 (부)'), people('esub', t.sub, function (v) { edit('sub', v); }, '없음')),
       h('label', null, h('span.lb', null, '시작일'), text('input.f', 'start', { type: 'date' })),
-      h('label', null, h('span.lb', null, '종료일 (마감)'), text('input.f', 'due', { type: 'date' })),
+      h('label', null, h('span.lb', null, '종료일 (마감)'), h('span.dw', null, t.asap && !D.asoff ? h('span.f.aso', null, '가능한 빨리') : h('input.f', { k: 'edue', type: 'date', disabled: dlk, value: D.edue !== undefined && D.edue !== 'ASAP' ? D.edue : t.due, oninput: function (e) { D.edue = e.target.value; }, onchange: function (e) {
+        var v = e.target.value; if (v && v < '2000') return;
+        D.edue = v; S.err = '';
+        if (v === t.due) { delete D.edue; if (S.ask === 'due') S.ask = null; draw(); }
+        else if (t.due && t.status !== '완료' && (!v || v > t.due)) { if (S.ask !== 'due') { S.ask = 'due'; D.why = ''; } draw(); var q = document.getElementById('pn'); if (q) q.scrollTop = 0; }   /* 뒤로 미루기 → 이유를 먼저 받는다 */
+        else { if (S.ask === 'due') S.ask = null; delete D.asoff; edit('due', v, 'edue'); }
+      } }), !dlk && asapBtn('edas', t.asap && !D.asoff, function (e) {
+        e.preventDefault(); S.err = '';
+        if (t.asap) { D.asoff = !D.asoff; focusNext = D.asoff ? 'edue' : null; draw(); }
+        else if (isLate(t)) { D.edue = 'ASAP'; S.ask = 'due'; D.why = ''; focusNext = 'why'; draw(); var q = document.getElementById('pn'); if (q) q.scrollTop = 0; }   /* 지난 마감을 ASAP로 바꾸면 이유를 남긴다 */
+        else { edit('due', 'ASAP'); draw(); }
+      }))),
       h('label', null, h('span.lb', null, '요청자'), people('ereq', t.requester, function (v) { edit('requester', v); }, null)))
-      : h('section.g2', null, h('div', null, h('span.lb', null, '담당'), h('span.val', null, [t.lead, t.sub].filter(Boolean).map(nm).join(', ') || '미정')), h('div', null, h('span.lb', null, '시작일'), h('span.val', null, dot(t.start) || '미정')), h('div', null, h('span.lb', null, '종료일 (마감)'), h('span.val', null, dot(t.due) || '미정')), h('div', null, h('span.lb', null, '요청자'), h('span.val', null, nm(t.requester)))),
+      : h('section.g2', null, h('div', null, h('span.lb', null, '담당'), h('span.val', null, [t.lead, t.sub].filter(Boolean).map(nm).join(', ') || '미정')), h('div', null, h('span.lb', null, '시작일'), h('span.val', null, dot(t.start) || '미정')), h('div', null, h('span.lb', null, '종료일 (마감)'), h('span.val', null, t.asap ? 'ASAP' : dot(t.due) || '미정')), h('div', null, h('span.lb', null, '요청자'), h('span.val', null, nm(t.requester)))),
     h('section', null, h('span.lb', { id: 'lbb' }, '요청사항'), can ? [text('textarea.f', 'brief', { rows: 5, maxlength: 5000, 'aria-labelledby': 'lbb', placeholder: '무엇을, 어디까지, 참고할 것은 무엇인지 적어주세요' }), h('p.sub', { style: 'margin-top:5px' }, '칸 밖을 누르면 저장돼요.')] : h('p.val', null, t.brief || '아직 없어요.')),
-    h('section', null, h('span.lb', null, '완료 조건'), cross ? h('p.note', { style: 'padding:6px 0' }, '다른 파트로 넘어가는 업무라 산출물 링크를 올려야 완료할 수 있어요.') : ck('need_file', t.file, '산출물 링크를 올려야 완료'), ck('need_appr', t.appr, (p.id ? '승인자(' : '요청자(') + nm(p.approver) + ') 확인 후 완료')),
-    h('section', null, links('ref', '참고 링크', true), links('out', '산출물 링크', mine || p.mgr)),
+    h('section', null, h('span.lb', null, '완료 조건'), cross ? h('p.note', { style: 'padding:6px 0' }, '다른 파트로 넘어가는 업무라 산출물 링크를 올려야 완료할 수 있어요.') : ck('need_file', t.file, '산출물 링크를 올려야 완료'), (t.file || cross) && (can ? h('label', { style: 'display:block;margin:4px 0 8px' }, h('span.lb', null, '필요한 산출물'), text('input.f', 'out', { maxlength: 200, placeholder: '예: 메인 배너 PC·모바일 각 1장' })) : h('p.val', { style: 'padding:2px 0 6px' }, '필요한 산출물: ' + (t.out || '아직 적지 않았어요'))), ck('need_appr', t.appr, (p.id ? '승인자(' : '요청자(') + nm(apv(p, t)) + ') 확인 후 완료'), p.id && t.appr && p.own && t.status !== '완료' && h('label', { style: 'display:block;margin-top:4px' }, h('span.lb', null, '승인할 사람'), people('eapr', t.apr || p.approver, function (v) { edit('apr', v); }, null))),
+    h('section', null, links('ref', '참고 링크', true), links('out', '산출물 링크' + (t.out ? ' · ' + t.out : ''), mine || p.mgr)),
     h('section', { style: 'border-top:1px solid #e8e8ed;padding-top:16px' }, h('span.lb', null, '코멘트 ' + t.cm.length),
       t.cm.map(function (c) { return h('div.cm', null, h('small', null, h('b', null, nm(c.who)), ' ' + md(c.at) + ' ' + c.at.slice(11)), h('span.val', null, c.body)); }),
       t.cm.length >= 4 && h('p.talk', null, '코멘트가 여러 번 오갔어요. 글은 여기서 멈추고 직접 이야기해 보세요.'),
@@ -15210,52 +15614,165 @@ function vPanel(p, t) {
 /* ── 프로젝트 만들기·수정 ──────────────────────────────── */
 function weekday(d) { var w = toD(d).getUTCDay(); return w === 6 ? plus(d, -1) : w === 0 ? plus(d, -2) : d; }  /* 주말 마감은 앞 금요일로 */
 function newForm() {
-  go('form', { form: { id: null, tpl: null, cat: A.cats[0], start: A.today, end: plus(A.today, 28), open: '', close: '', po: A.me, approver: (A.team.filter(function (m) { return m.on && m.title === '팀장'; })[0] || {}).id || A.admins[0] || A.me, members: [A.me], def: {}, ph: [] } });
-  setTpl(S.form, A.tpls[0]); focusNext = 'fn'; draw();
+  go('form', { form: { id: null, tpl: null, cat: A.cats[0], start: A.today, end: plus(A.today, 28), open: '', close: '', po: A.me, spo: '', approver: (A.team.filter(function (m) { return m.on && m.title === '팀장'; })[0] || {}).id || A.admins[0] || A.me, members: [A.me], def: {}, ph: [], g: goalOf(null) } });
+  setTpl(S.form, null); focusNext = 'fn'; draw();
 }
+/* 템플릿 만들기(f.mk): 프로젝트 설계 화면을 그대로 쓰고, 날짜 대신 걸리는 일수(시작일 기준)나 오픈 며칠 전후인지(오픈일 기준)를 적는다. T를 주면 그 템플릿을 고친다 */
+/* 프로젝트 유형: 이름 칸 오른쪽에서 고른다. 팀장·파트리더는 목록 맨 아래에서 유형 자체를 고친다 */
+function catSel(f) {
+  var L = A.cats.indexOf(f.cat) < 0 && f.cat ? [f.cat].concat(A.cats) : A.cats;
+  var s = h('select.cts', { k: 'fcat', 'aria-label': '유형', onchange: function (e) {
+    if (e.target.value === '\u0001') { S.ct = A.cats.map(function (c) { return { old: c, name: c, k: uid() }; }); S.err = ''; focusNext = 'ctx'; }
+    else f.cat = e.target.value;
+    draw(); } }, L.map(function (c) { return h('option', { value: c }, c); }), isLead(A.me) && h('option', { value: '\u0001' }, '✎ 유형 고치기'));
+  s.value = f.cat; return s;
+}
+function closeCat() { S.ct = null; S.err = ''; focusNext = 'fcat'; draw(); }
+function catPop(f) {
+  var save = function () {
+    var L = S.ct.map(function (x) { return { old: x.old, name: x.name.trim() }; }), e = S.ct.filter(function (x) { return !x.name.trim(); })[0], n = L.map(function (x) { return x.name; });
+    if (e) { S.err = '유형 이름을 적어주세요. 쓰지 않을 유형은 ✕로 빼주세요.'; focusNext = 'cn' + e.k; draw(); return; }
+    var dup = S.ct.filter(function (x, i) { return n.indexOf(x.name.trim()) !== i; })[0];
+    if (dup) { S.err = '같은 이름의 유형이 있어요. 서로 다르게 적어주세요.'; focusNext = 'cn' + dup.k; draw(); return; }
+    send('cats', { list: L, base: A.cats.slice() }, function () { var m = L.filter(function (x) { return x.old && x.old === f.cat; })[0]; if (m) f.cat = m.name; else if (!f.id || A.cats.indexOf(f.cat) >= 0) f.cat = A.cats.indexOf(f.cat) >= 0 ? f.cat : A.cats[0]; S.ct = null; S.toast = '유형을 저장했어요.'; focusNext = 'fcat'; draw(); });
+    draw();
+  };
+  return h('div', { style: 'display:contents' }, h('div.sc', { onclick: closeCat }), h('div.pop', { role: 'dialog', 'aria-modal': 'true', 'aria-label': '유형 고치기' },
+    h('h2', { style: 'font-size:20px' }, '유형 고치기'),
+    h('div.ctl', null, S.ct.map(function (x) { return h('div.por', null, h('input.f', { k: 'cn' + x.k, value: x.name, maxlength: 20, 'aria-label': '유형 이름', placeholder: '예: 신상 론칭', oninput: function (e) { x.name = e.target.value; }, onkeydown: function (e) { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); save(); } } }),
+      h('button.x', { k: 'cx' + x.k, 'aria-label': (x.name || '새 유형') + ' 빼기', disabled: S.ct.length < 2, onclick: function () { S.ct = S.ct.filter(function (y) { return y !== x; }); S.err = ''; draw(); } }, '✕')); })),
+    S.ct.length < 15 && h('button.b2', { k: 'ctx', style: 'align-self:flex-start', onclick: function () { var x = { old: '', name: '', k: uid() }; S.ct.push(x); focusNext = 'cn' + x.k; S.err = ''; draw(); } }, '+ 유형 추가'),
+    errBox(),
+    h('p.note', { style: 'margin:0' }, '팀 전체에 똑같이 적용돼요. 이름을 바꾸면 이미 만든 프로젝트에도 새 이름으로 보이고, 빼면 새로 고를 수만 없어요.'),
+    h('div.btns', { style: 'justify-content:flex-end' }, h('button.b2', { k: 'ctn', onclick: closeCat }, '취소'), h('button.b1', { k: 'cty', disabled: busy(), onclick: save }, '저장'))));
+}
+/* 성공의 모습: 문제의 현상 / 가설 수립 / 정성지표 / 정량지표. 줄 앞 드롭박스에서 적을 항목을 고르고, 필요 없는 줄은 '선택 안 함' */
+var GI = [['issue', '문제의 현상', '현재의 상태나 문제점 정의'], ['hyp', '가설 수립', '~하면 ~게 될 것이다'], ['qual', '정성지표', '가능한 눈으로 확인할 수 있도록 "동사" 형태로 표현\n~된다, ~한다.'], ['quant', '정량지표', '']];
+var GQ = [['name', '지표명'], ['src', '지표출처'], ['best', '매우 잘될 때'], ['goal', '목표치'], ['avg', '평균 기대치'], ['low', '아쉬울 때'], ['fail', '실패']];
+function gname(k) { return GI.filter(function (x) { return x[0] === k; })[0][1]; }
+function qnew() { var q = { k: uid() }; GQ.forEach(function (c) { q[c[0]] = ''; }); return q; }
+function qhas(q) { return GQ.some(function (c) { return (q[c[0]] || '').trim(); }); }
+function goalOf(p) {
+  var g = p && p.goal || {}, q = (g.quant || []).map(function (x) { return Object.assign(qnew(), x, { k: uid() }); });
+  return { on: g.on ? g.on.slice() : ['issue', 'hyp', 'qual', 'quant'], issue: g.issue || '', hyp: p && p.hyp || '', qual: g.qual || '', quant: q.length ? q : [qnew()] };
+}
+function goalOut(g) {
+  var on = function (k) { return g.on.indexOf(k) >= 0; }, t = function (k) { return on(k) ? g[k].trim() : ''; };
+  return { hyp: t('hyp'), goal: { on: g.on, issue: t('issue'), qual: t('qual'), quant: on('quant') ? g.quant.filter(qhas).map(function (q) { var o = {}; GQ.forEach(function (c) { o[c[0]] = q[c[0]].trim(); }); return o; }) : [] } };
+}
+function goalBox(f) {
+  var g = f.g;
+  var pick = function (i, v) { var j = v ? g.on.indexOf(v) : -1; if (j >= 0) g.on[j] = g.on[i]; g.on[i] = v; draw(); };
+  return h('div.goal', null, h('div.gh1', null, h('b', null, '성공의 모습 구체화하기'), h('span', null, '줄 앞에서 필요한 항목만 골라 적어주세요')), g.on.map(function (k, i) {
+    var s = h('select.f', { k: 'gs' + i, 'aria-label': (i + 1) + '번째 줄 항목', onchange: function (e) { pick(i, e.target.value); } }, GI.map(function (x) { return h('option', { value: x[0] }, x[1]); }), h('option', { value: '' }, '선택 안 함')); s.value = k;
+    var d = GI.filter(function (x) { return x[0] === k; })[0];
+    return h('div.gr' + (k ? '' : '.off'), null, h('div.gk', null, s), h('div.gv', null, !k ? h('span.note', null, '이 줄은 쓰지 않아요') : k !== 'quant' ? [k === 'qual' && h('span.gsb', null, '상태 조건 설정'), h('textarea.f', { k: 'gt' + k, rows: 2, maxlength: 500, 'aria-label': d[1], placeholder: d[2], value: g[k], oninput: function (e) { g[k] = e.target.value; } })] :
+      [g.quant.map(function (q, n) { return h('div.gq', null, GQ.map(function (c) { return h('label.q' + c[0], null, h('span', null, c[1]), h('input.f', { k: 'gq' + c[0] + q.k, maxlength: c[0] === 'name' || c[0] === 'src' ? 60 : 30, value: q[c[0]], placeholder: n ? '' : { name: '예: 객단가', src: '예: ERP 매출', best: '예: 9만원', goal: '예: 8만원', avg: '예: 7.5만원', low: '예: 7만원', fail: '예: 7만원 미만' }[c[0]], oninput: function (e) { q[c[0]] = e.target.value; } })); }),
+        g.quant.length > 1 && h('button.ic', { k: 'gqx' + q.k, 'aria-label': (n + 1) + '번째 지표 빼기', onclick: function () { g.quant = g.quant.filter(function (y) { return y !== q; }); draw(); } }, '✕')); }),
+        g.quant.length < 10 && h('button.tx', { k: 'gqa', style: 'min-height:32px', onclick: function () { var q = qnew(); g.quant.push(q); focusNext = 'gqname' + q.k; draw(); } }, '+ 지표 추가')]));
+  }));
+}
+function goalCard(p) {
+  var g = p.goal || {}, V = { issue: g.issue, hyp: p.hyp, qual: g.qual }, L = (g.on || ['issue', 'hyp', 'qual', 'quant']).filter(function (k) { return k && (k === 'quant' ? (g.quant || []).length : V[k]); });
+  if (!L.length) return null;
+  var one = L.indexOf('hyp') >= 0 ? 'hyp' : L[0], open = S.go === p.id;
+  var btn = (L.length > 1 || L[0] === 'quant') && h('button.lnk', { k: 'gog', 'aria-expanded': open ? 'true' : 'false', onclick: function () { S.go = open ? null : p.id; draw(); } }, open ? '접기' : '성공의 모습 모두 보기');
+  if (!open) return h('div.card.hy', null, h('b', null, gname(one)), h('span', { style: 'flex:1;min-width:0' }, one === 'quant' ? g.quant.map(function (q) { return q.name + (q.goal ? ' 목표 ' + q.goal : ''); }).join(', ') : V[one]), btn);
+  return h('div.goal.ro', { style: 'margin-top:16px' }, h('div.gh1', null, h('b', null, '성공의 모습'), btn), L.map(function (k) { return h('div.gr', null, h('div.gk', null, h('b', null, gname(k))), h('div.gv', null, k !== 'quant' ? h('p', null, V[k]) :
+    g.quant.map(function (q) { return h('div.gq', null, GQ.map(function (c) { return h('div.q' + c[0], null, h('span', null, c[1]), h('b', null, q[c[0]] || '-')); })); }))); }));
+}
+function closePow() { S.pw = false; focusNext = 'pwo'; draw(); }
+function powPop() {
+  var R = [['프로젝트·스텝·태스크 고치기', 1], ['담당자와 날짜 바꾸기', 1], ['팀원의 마감 연장 요청에 답하기', 1], ['자기가 맡은 태스크의 마감 바꾸기', 0, '책임자에게 연장 요청'], ['책임자·서브책임자 바꾸기', 0], ['승인할 사람 바꾸기, 승인 조건 끄기', 0], ['프로젝트 보관하기', 0]];
+  var yn = function (y, s) { return h('td', null, h('span.' + (y ? 'yy' : 'nn'), { role: 'img', 'aria-label': y ? '가능' : '불가' }, y ? '○' : '✕'), s && h('small', null, s)); };
+  return h('div', { style: 'display:contents' }, h('div.sc', { onclick: closePow }), h('div.pop.pw', { role: 'dialog', 'aria-modal': 'true', 'aria-label': '책임자와 서브책임자의 권한' },
+    h('h2', { style: 'font-size:20px' }, '책임자와 서브책임자의 권한'),
+    h('p.pws', null, '매일 하는 관리는 둘 다, 중요한 결정은 책임자만 해요.'),
+    h('table.pwt', null, h('thead', null, h('tr', null, h('th', { scope: 'col' }, '할 수 있는 일'), h('th', { scope: 'col' }, '책임자', h('small', null, 'PO')), h('th', { scope: 'col' }, '서브책임자', h('small', null, 'S.PO')))),
+      h('tbody', null, R.map(function (r) { return h('tr', null, h('th', { scope: 'row' }, r[0]), yn(1), yn(r[1], r[2])); }))),
+    h('p.note', { style: 'margin:0' }, '팀장은 언제나 책임자와 같은 권한이 있어요. 태스크 승인은 \'승인할 사람\'으로 정해진 사람만 할 수 있어요.'),
+    h('div.btns', { style: 'justify-content:flex-end' }, h('button.b1', { k: 'pwx', onclick: closePow }, '닫기'))));
+}
+function closePop() { var id = S.rn; S.rn = null; S.del = false; S.err = ''; focusNext = 'tp' + id; draw(); }
+function tplPop(f, t) {
+  var save = function () {
+    var v = (D.rnv || '').trim();
+    if (!v) { S.err = '템플릿 이름을 적어주세요.'; focusNext = 'rnv'; draw(); return; }
+    if (v === t.name) return closePop();
+    send('tpl_name', { id: t.id, name: v }, function () { S.rn = null; S.toast = '템플릿 이름을 바꿨어요.'; focusNext = 'tp' + t.id; }); draw();
+  };
+  return [h('div.sc', { onclick: closePop }), h('div.pop', { role: 'dialog', 'aria-modal': 'true', 'aria-label': '템플릿 고치기' },
+    h('h2', { style: 'font-size:20px' }, '템플릿 고치기'),
+    h('div.pos', null, h('b', null, '이름'), h('div.por', null, inp('input.f', 'rnv', { maxlength: 60, 'aria-label': '템플릿 이름', onkeydown: function (e) { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); save(); } } }), h('button.b1', { k: 'rny', disabled: busy(), onclick: save }, '이름 저장')), errBox()),
+    h('div.pos', null, h('b', null, '스텝·태스크'), h('div.por', null, h('span.grow', null, '스텝 ' + t.phases.length + '개 · 태스크 ' + t.items.length + '개'), h('button.b1', { k: 'tpe', onclick: function () { var v = (D.rnv || '').trim(); S.rn = null; tplForm(t); if (v && v !== t.name) { D.fn = v; draw(); } } }, '스텝·태스크 고치기'))),
+    h('p.note', { style: 'margin:0' }, '고치면 다음에 만드는 프로젝트부터 적용돼요. 이미 만든 프로젝트는 그대로예요.'),
+    h('div.btns.popx', null, h('button.tx.red', { k: 'tpd', disabled: busy(), onclick: function () { if (!S.del) { S.del = true; draw(); return; } send('tpl_del', { id: t.id }, function () { S.del = false; S.rn = null; setTpl(f, null); }); draw(); } }, S.del ? '한 번 더 누르면 지워요' : '템플릿 지우기'),
+      h('button.b2', { k: 'rnn', onclick: closePop }, '닫기')))];
+}
+function tplForm(T) {
+  newForm(); var f = S.form; f.mk = true; f.tid = T ? T.id : null; setTpl(f, T || null);
+  D.fn = T ? T.name : ''; focusNext = 'fn'; draw();
+}
+function tplItems(f) {
+  var st = f.basis === 'start';
+  return [].concat.apply([], f.ph.map(function (g, i) { return g.ts.map(function (x) {
+    return { asap: !!x.asap, k: x.k, ph: i, name: x.name.trim(), part: x.part || '', lead: x.part && x.lead === lead1(x.part) ? '' : x.lead, dur: st ? x.dur || null : null, base: x.base || 'open', off: st || x.off === undefined ? null : x.off, st: st || x.st === undefined ? null : x.st,
+      prev: x.prev, appr: !!x.appr, apr: x.appr ? x.apr || '' : '', file: !!x.file, out: x.file ? (x.out || '').trim() : '', brief: x.brief || '' }; }); }));
+}
+/* 템플릿을 만들 때만 쓰는 화면 밖 날짜(앞뒤 순서 확인용). 저장되지 않는다 */
+function setBasis(f, b) { f.basis = b; if (b === 'open') { f.open = f.open || plus(A.today, 90); f.close = f.close || plus(f.open, 6); } else { f.open = f.close = ''; f.s0 = f.s0 || A.today; items(f).forEach(function (x) { x.own = false; if (!x.dur) x.due = ''; }); } dues(f); }
 function lead1(pt) { var m = A.team.filter(function (x) { return x.on && x.part === pt && x.title === '파트리더'; })[0]; return m ? m.id : ''; }
 function setTpl(f, T) {
   f.tpl = T ? T.id : '';
-  if (!T) { f.ph = PH.map(function (n) { return { id: uid(), name: n, ts: [] }; }); f.start = A.today; f.end = plus(A.today, 28); return; }
-  f.cat = T.cat || A.cats[0]; f.def = {};
-  if (!f.open) { var lo = Math.min.apply(null, T.items.map(function (x) { return x.base === 'open' && x.off !== null ? x.off : 0; })); f.open = plus(A.today, Math.max(1, -lo) + 3); f.close = plus(f.open, 6); }
+  if (!T) { f.ph = PH.map(function (n) { return { id: uid(), name: n, ts: [] }; }); f.start = A.today; f.end = plus(A.today, 28); f.def = {}; setBasis(f, f.mk ? 'start' : ''); return; }
+  f.cat = A.cats.indexOf(T.cat) >= 0 ? T.cat : A.cats[0]; f.def = {}; f.basis = T.basis || 'open'; f.s0 = A.today;
+  if (f.basis === 'start') f.open = f.close = '';
+  else if (!f.open) { var lo = Math.min.apply(null, T.items.map(function (x) { return x.base === 'open' && x.off !== null ? x.off : 0; })); f.open = plus(A.today, Math.max(1, -lo) + 3); f.close = plus(f.open, 6); }
   T.items.forEach(function (x) { if (x.part && f.def[x.part] === undefined) f.def[x.part] = lead1(x.part); });
   f.ph = T.phases.map(function (n, i) { return { id: uid(), name: n, ts: T.items.filter(function (x) { return x.ph === i; }).map(function (x) {
-    return { k: x.k, name: x.name, part: x.part, lead: x.lead && mem(x.lead).on ? x.lead : f.def[x.part] || '', off: x.off, base: x.base, st: x.st, start: A.today, due: '', prev: x.prev.slice(), appr: x.appr, file: x.file, brief: x.brief || '' }; }) }; });
+    return { k: x.k, name: x.name, part: x.part, lead: x.lead && mem(x.lead).on ? x.lead : f.def[x.part] || '', off: x.off, base: x.base, dur: x.dur, asap: !!x.asap, st: x.st, start: A.today, due: '', prev: x.prev.slice(), appr: x.appr, apr: x.apr && mem(x.apr).on ? x.apr : '', file: x.file, out: x.out || '', brief: x.brief || '' }; }) }; });
   dues(f);
 }
 function items(f) { return [].concat.apply([], f.ph.map(function (g) { return g.ts; })); }
+function setAsap(f, x) { x.asap = !x.asap; if (x.asap) { x.due = ''; x.dur = x.off = null; } dues(f); draw(); }
 function starts(f) {
-  var L = items(f);
-  L.forEach(function (x) {
-    if (x.own) return;
-    var e = L.filter(function (y) { return x.prev.indexOf(y.k) >= 0 && y.due; }).map(function (y) { return y.due; }).sort().pop(), s = e ? plus(e, 1) : A.today;
-    if (x.st !== null && x.st !== undefined && f.open) s = plus(f.open, x.st);
-    x.start = x.due && x.due < s ? x.due : s;
+  var L = items(f), seq = f.basis === 'start', day0 = seq && f.s0 || A.today;
+  for (var n = seq ? L.length + 1 : 1; n > 0; n--) L.forEach(function (x) {   /* 앞 업무 날짜가 정해지는 순서대로 뒤로 퍼지게 여러 번 */
+    if (!x.own) {
+      var e = L.filter(function (y) { return x.prev.indexOf(y.k) >= 0 && y.due; }).map(function (y) { return y.due; }).sort().pop(), s = e ? plus(e, 1) : day0;
+      if (x.st !== null && x.st !== undefined && f.open) s = plus(f.open, x.st);
+      x.start = !(seq && x.dur) && x.due && x.due < s ? x.due : s;
+    }
+    if (seq && x.dur && x.start) x.due = plus(x.start, x.dur - 1);
   });
 }
 function dues(f) { items(f).forEach(function (x) { if (x.off === null || x.off === undefined || !f.open) return; var b = x.base === 'close' ? f.close || f.open : f.open, d = plus(b, x.off); x.due = x.off < 0 || x.base === 'close' && x.off > 0 ? weekday(d) : d; }); starts(f); }
 function editForm(p) {
-  go('form', { pid: p.id, form: { id: p.id, cat: p.cat, start: p.start, end: p.end, open: p.open, close: p.close, po: p.po, approver: p.approver, members: p.members.slice(), base: p.phases.slice(), ph: p.phases.map(function (n) { return { id: uid(), old: n, name: n, ts: [], n: p.tasks.filter(function (t) { return t.phase === n; }).length }; }) } });
-  D.fn = p.name; D.fh = p.hyp; draw();
+  go('form', { pid: p.id, form: { id: p.id, cat: p.cat, start: p.start, end: p.end, open: p.open, close: p.close, po: p.po, spo: p.spo || '', own: p.own, approver: p.approver, g: goalOf(p), members: p.members.slice(), base: p.phases.slice(), ph: p.phases.map(function (n) { return { id: uid(), old: n, name: n, ts: [], n: p.tasks.filter(function (t) { return t.phase === n; }).length }; }) } });
+  D.fn = p.name; draw();
 }
 function vForm(f) {
-  var set = function (k) { return function (v) { f[k] = v; draw(); }; }, back = function () { if (f.id) go('detail', { pid: f.id }); else go('list', { pid: null }); }, T = !f.id && f.tpl, all = items(f), cur = f.id && proj();
+  var set = function (k) { return function (v) { f[k] = v; draw(); }; }, back = function () { if (f.id) go('detail', { pid: f.id }); else if (f.mk) newForm(); else go('list', { pid: null }); }, T = !f.id && f.tpl, all = items(f), cur = f.id && proj();
   var bad = function (m, k) { S.err = m; focusNext = k; draw(); };
   var save = function () {
-    var d = { name: (D.fn || '').trim(), cat: f.cat, start: f.start, end: f.end, open: f.open || '', close: f.close || '', po: f.po, approver: f.approver, hyp: D.fh || '', members: f.members }, id = f.id || uid();
-    if (!d.name) return bad('프로젝트명을 적어주세요.', 'fn');
+    S.rn = null;
+    var d = { name: (D.fn || '').trim(), cat: f.cat,  start: f.start, end: f.end, open: f.open || '', close: f.close || '', po: f.po, spo: f.spo || '', approver: f.approver, hyp: goalOut(f.g).hyp, goal: goalOut(f.g).goal, members: f.members }, id = f.id || uid();
+    if (!d.name) return bad(f.mk ? '템플릿 이름을 적어주세요.' : '프로젝트명을 적어주세요.', 'fn');
     if (!f.ph.length) return bad('스텝을 하나 이상 넣어주세요.', 'fpa');
     var e = f.ph.filter(function (g) { return !g.name.trim(); })[0]; if (e) return bad('스텝 이름을 적어주세요.', 'gn' + e.id);
     e = all.filter(function (x) { return !x.name.trim(); })[0]; if (e) return bad('태스크 이름을 적어주세요. 쓰지 않을 태스크는 ✕로 빼주세요.', 'xn' + e.k);
-    if (T) {
-      if (!f.open) return bad('오픈일을 넣어주세요.', 'fopen');
-    }
+    if (T && !f.mk && f.basis === 'open' && !f.open) return bad('행사 오픈일을 넣어주세요.', 'fopen');
+    if (!f.mk && f.basis === 'start' && !f.s0) return bad('프로젝트 시작일을 넣어주세요.', 'fs0');
     e = all.filter(function (x) { return x.dep && !x.prev.length; })[0]; if (e) { S.pick = e.k; return bad("'" + e.name.trim() + "' 태스크가 기다릴 앞 업무를 골라주세요. 기다릴 필요가 없으면 [바로 시작]을 눌러주세요.", 'x1' + e.k); }
-    e = all.filter(function (x) { return x.start && x.due && x.due < x.start; })[0]; if (e) return bad("'" + e.name.trim() + "' 태스크의 종료일이 시작일보다 빨라요.", 'xd' + e.k);
-    if (!f.id) { var r = range(all); d.start = r.a || A.today; d.end = r.b || f.close || f.open || d.start; if (d.end < d.start) d.end = d.start; }
+    e = !f.mk && all.filter(function (x) { return x.start && x.due && x.due < x.start; })[0]; if (e) return bad("'" + e.name.trim() + "' 태스크의 종료일이 시작일보다 빨라요.", 'xd' + e.k);
+    if (f.mk) {
+      var tid = f.tid || id;
+      send('tpl_put', { id: tid, name: d.name, cat: f.cat, basis: f.basis, phases: f.ph.map(function (g) { return g.name.trim(); }), items: tplItems(f) }, function () { newForm(); setTpl(S.form, A.tpls.filter(function (t) { return t.id === tid; })[0] || A.tpls[0]); S.toast = '템플릿을 저장했어요. 이 템플릿으로 바로 프로젝트를 만들 수 있어요.'; draw(); });
+      draw(); return;
+    }
+    if (!f.id) { var r = range(all); d.start = r.a || f.basis === 'start' && f.s0 || A.today; d.end = r.b || f.close || f.open || d.start; if (d.end < d.start) d.end = d.start; }
     if (f.id) { d.pid = id; d.base = f.base; d.phases = f.ph.map(function (g) { return { old: g.old || '', name: g.name.trim() }; }); }
-    else { d.id = id; d.phases = f.ph.map(function (g) { return g.name.trim(); }); d.tasks = [].concat.apply([], f.ph.map(function (g, i) { return g.ts.map(function (x) { return { k: x.k, ph: i, name: x.name.trim(), lead: x.lead, start: x.start || '', due: x.due || '', prev: x.prev, appr: !!x.appr, file: !!x.file, brief: x.brief || '' }; }); })); }
+    else { d.id = id; d.phases = f.ph.map(function (g) { return g.name.trim(); }); d.tasks = [].concat.apply([], f.ph.map(function (g, i) { return g.ts.map(function (x) { return { k: x.k, ph: i, name: x.name.trim(), lead: x.lead, start: x.start || '', due: x.asap ? 'ASAP' : x.due || '', prev: x.prev, appr: !!x.appr, apr: x.appr ? x.apr || f.approver : '', file: !!x.file, out: x.file ? (x.out || '').trim() : '', brief: x.brief || '' }; }); })); }
     send(f.id ? 'p_edit' : 'p_new', d, function () { go('detail', { pid: id }); }); draw();
   };
   var date = function (k, l) { return h('label', null, h('span.lb', null, l), h('input.f', { k: 'f' + k, type: 'date', value: f[k] || '', onchange: function (e) { var v = e.target.value; if (v && v < '2000') return; if (k === 'open' && f.open && f.close && v) f.close = plus(v, diff(f.close, f.open)); f[k] = v; if (!f.id && (k === 'open' || k === 'close')) dues(f); draw(); } })); };
@@ -15264,60 +15781,83 @@ function vForm(f) {
   var reach = function (x) { var r = [x.k], n = -1; while (n !== r.length) { n = r.length; all.forEach(function (y) { if (r.indexOf(y.k) < 0 && y.prev.some(function (k) { return r.indexOf(k) >= 0; })) r.push(y.k); }); } return r; };
   var shift = function (g, j, n) { var x = g.ts.splice(j, 1)[0]; g.ts.splice(j + n, 0, x); draw(); };
   var no2 = function (k) { for (var a = 0; a < f.ph.length; a++) for (var b = 0; b < f.ph[a].ts.length; b++) if (f.ph[a].ts[b].k === k) return (a + 1) + '-' + (b + 1); return ''; };
+  var num = function (k, v, label, on) { return h('input.f', { k: k, type: 'number', min: f.basis === 'start' ? 1 : 0, max: 365, inputmode: 'numeric', value: v === null || v === undefined ? '' : String(v), 'aria-label': label, onchange: function (e) { var n = parseInt(e.target.value, 10); on(isNaN(n) ? null : Math.min(365, Math.max(f.basis === 'start' ? 1 : 0, n))); draw(); } }); };
+  var when = function (x) {
+    if (x.asap) return h('span.tc', null, h('span.f.aso', null, '가능한 빨리'), asapBtn('xz' + x.k, true, function () { setAsap(f, x); }, x.name));
+    if (f.basis === 'start') return h('span.tc', null, num('xt' + x.k, x.dur, x.name + ' 걸리는 일수', function (n) { x.dur = n; if (!n) x.due = ''; }), h('span', null, '일'), asapBtn('xz' + x.k, false, function () { setAsap(f, x); }, x.name));
+    var side = (x.base || 'open') + (x.side || (x.off > 0 ? '+' : '-'));
+    var pick = h('select.f', { k: 'xb' + x.k, 'aria-label': x.name + ' 기준', onchange: function (e) { x.base = e.target.value.slice(0, -1); x.side = e.target.value.slice(-1); if (x.off) x.off = Math.abs(x.off) * (x.side === '+' ? 1 : -1); dues(f); draw(); } }, [['open-', '오픈 전'], ['open+', '오픈 후'], ['close-', '행사 종료 전'], ['close+', '행사 종료 후']].map(function (o) { return h('option', { value: o[0] }, o[1]); }));
+    pick.value = side;
+    return h('span.tc', null, pick, num('xt' + x.k, x.off === null || x.off === undefined ? null : Math.abs(x.off), x.name + ' 일수', function (n) { x.off = n === null ? null : side.slice(-1) === '+' ? n : n ? -n : 0; if (n === null) x.due = ''; dues(f); }), h('span', null, x.off === 0 ? '일 (당일)' : '일'), asapBtn('xz' + x.k, false, function () { setAsap(f, x); }, x.name));
+  };
   var tk = function (x, j, g) {
     var nmz = x.prev.map(function (k) { var y = all.filter(function (z) { return z.k === k; })[0]; return y ? no2(k) + ' ' + (y.name || '이름 없는 태스크') : ''; }).filter(Boolean), dep = x.dep || x.prev.length > 0, open = S.pick === x.k, no = open ? reach(x) : [];
     return h('div.ti', null, h('div.tg', null, h('span.no', null, j + 1),
       h('input.f.a', { k: 'xn' + x.k, value: x.name, maxlength: 120, placeholder: '태스크 이름', 'aria-label': '태스크 이름', oninput: function (e) { x.name = e.target.value; } }),
       h('span.b', null, people('xl' + x.k, x.lead, function (v) { x.lead = v; draw(); }, '담당자 미정', { 'aria-label': x.name + ' 담당자' })),
-      h('label.dc', null, h('span', null, '시작일'), h('input.f', { k: 'xs' + x.k, type: 'date', value: x.start || '', 'aria-label': x.name + ' 시작일', onchange: function (e) { var v = e.target.value; if (v && v < '2000') return; x.start = v; x.own = true; draw(); } })),
-      h('label.dc', null, h('span', null, '종료일 (마감)'), h('input.f' + (x.start && x.due && x.due < x.start ? '.ng' : ''), { k: 'xd' + x.k, type: 'date', value: x.due || '', 'aria-label': x.name + ' 종료일', onchange: function (e) { var v = e.target.value; if (v && v < '2000') return; x.due = v; x.off = null; draw(); } })),
-      h('button.ic', { k: 'xx' + x.k, 'aria-label': x.name + ' 빼기', onclick: function () { drop(x); draw(); } }, '✕')),
+      f.mk ? when(x) : [h('label.dc', null, h('span', null, '시작일'), h('input.f', { k: 'xs' + x.k, type: 'date', value: x.start || '', 'aria-label': x.name + ' 시작일', onchange: function (e) { var v = e.target.value; if (v && v < '2000') return; x.start = v; x.own = true; draw(); } })),
+      h('label.dc', null, h('span', null, '종료일 (마감)'), h('span.dw', null, x.asap ? h('span.f.aso', null, '가능한 빨리') : h('input.f' + (x.start && x.due && x.due < x.start ? '.ng' : ''), { k: 'xd' + x.k, type: 'date', value: x.due || '', 'aria-label': x.name + ' 종료일', onchange: function (e) { var v = e.target.value; if (v && v < '2000') return; x.due = v; x.off = x.dur = null; draw(); } }), asapBtn('xz' + x.k, x.asap, function (e) { e.preventDefault(); setAsap(f, x); }, x.name)))],
+      h('span.ord', null, h('button.ic.s', { k: 'xu' + x.k, disabled: j === 0, 'aria-label': x.name + ' 위로', onclick: function () { shift(g, j, -1); } }, '↑'), h('button.ic.s', { k: 'xw' + x.k, disabled: j === g.ts.length - 1, 'aria-label': x.name + ' 아래로', onclick: function () { shift(g, j, 1); } }, '↓'),
+        h('button.ic.s', { k: 'xx' + x.k, 'aria-label': x.name + ' 빼기', onclick: function () { drop(x); draw(); } }, '✕'))),
       h('div.ex', null, h('div.dep', { role: 'group', 'aria-label': x.name + ' 시작 조건' },
           h('button', { k: 'x0' + x.k, 'aria-pressed': dep ? 'false' : 'true', onclick: function () { if (x.prev.length) x.keep = x.prev; x.prev = []; x.dep = false; if (open) S.pick = null; draw(); } }, '바로 시작'),
           h('button', { k: 'x1' + x.k, 'aria-pressed': dep ? 'true' : 'false', onclick: function () { if (dep) return; x.dep = true; var bad0 = reach(x); x.prev = (x.keep || []).filter(function (k) { return bad0.indexOf(k) < 0 && all.some(function (y) { return y.k === k; }); }); if (!x.prev.length) S.pick = x.k; draw(); } }, '앞 업무 끝나야 시작')),
-        h('label.ck', null, h('input', { type: 'checkbox', k: 'xf' + x.k, checked: x.file, onchange: function (e) { x.file = e.target.checked; } }), '산출물 필수'), h('label.ck', null, h('input', { type: 'checkbox', k: 'xa' + x.k, checked: x.appr, onchange: function (e) { x.appr = e.target.checked; } }), '승인 필요'),
-        g.ts.length > 1 && h('span', { style: 'display:inline-flex' }, h('button.ic.s', { k: 'xu' + x.k, disabled: j === 0, 'aria-label': x.name + ' 위로', onclick: function () { shift(g, j, -1); } }, '↑'), h('button.ic.s', { k: 'xw' + x.k, disabled: j === g.ts.length - 1, 'aria-label': x.name + ' 아래로', onclick: function () { shift(g, j, 1); } }, '↓')),
-        x.start && x.due && x.due < x.start ? h('span', { style: 'color:#a3231b;font-weight:600' }, '종료일이 시작일보다 빨라요') : x.due && x.due < A.today && h('span', { style: 'color:#a3231b;font-weight:600' }, '종료일이 이미 지났어요'),
-        x.due && all.some(function (y) { return x.prev.indexOf(y.k) >= 0 && y.due >= x.due; }) && h('span', { style: 'color:#a03c00;font-weight:600' }, '앞 업무와 종료일이 같거나 더 빨라요')),
-      dep && h('div.need', null, h('span', null, nmz.length ? h('b', null, nmz.join(', ')) : h('b', { style: 'color:#a3231b' }, '어떤 업무를 기다리는지 골라주세요'), nmz.length > 0 && ' 완료 후 시작'), h('button.tx', { k: 'xp' + x.k, style: 'min-height:30px', 'aria-expanded': open ? 'true' : 'false', onclick: function () { S.pick = open ? null : x.k; draw(); } }, open ? '닫기 ▴' : '고르기 ▾')),
-      open && h('div.pick', { style: 'margin:6px 0 0 32px' }, all.filter(function (y) { return no.indexOf(y.k) < 0; }).length < 1 && h('p.sub', { style: 'padding:8px 0' }, '기다릴 수 있는 다른 태스크가 없어요.'), all.filter(function (y) { return no.indexOf(y.k) < 0; }).map(function (y) { return h('label.ck', null, h('input', { type: 'checkbox', k: 'xq' + x.k + y.k, checked: x.prev.indexOf(y.k) >= 0, onchange: function (e) { x.dep = true; x.prev = e.target.checked ? x.prev.concat([y.k]) : x.prev.filter(function (k) { return k !== y.k; }); draw(); } }), no2(y.k) + ' ' + (y.name || '이름 없는 태스크')); })));
+        dep && h('button.wait' + (nmz.length ? '' : '.no1'), { k: 'xp' + x.k, title: nmz.length ? nmz.join(', ') + ' 완료 후 시작' : '', 'aria-expanded': open ? 'true' : 'false', onclick: function () { S.pick = open ? null : x.k; draw(); } }, (nmz.join(', ') || '기다릴 업무 고르기') + (open ? ' ▴' : ' ▾')),
+        h('span.fo' + (x.file ? '' : '.nf'), null, h('label.ck', null, h('input', { type: 'checkbox', k: 'xf' + x.k, checked: x.file, onchange: function (e) { x.file = e.target.checked; if (x.file && !x.out) focusNext = 'xo' + x.k; draw(); } }), '산출물 필수'), x.file && h('input.f', { k: 'xo' + x.k, value: x.out || '', maxlength: 200, 'aria-label': x.name + ' 산출물', placeholder: '어떤 산출물인가요?', oninput: function (e) { x.out = e.target.value; } })), h('label.ck', null, h('input', { type: 'checkbox', k: 'xa' + x.k, checked: x.appr, onchange: function (e) { x.appr = e.target.checked; draw(); } }), '승인 필요'), x.appr && h('span.ap', null, people('xg' + x.k, x.apr || (f.mk ? '' : f.approver), function (v) { x.apr = v; draw(); }, f.mk ? '팀장 (기본)' : null, { 'aria-label': x.name + ' 승인할 사람' })),
+        x.appr && x.lead && x.lead === (x.apr || !f.mk && f.approver) && h('span', { style: 'color:#a03c00;font-weight:600' }, '담당자와 승인할 사람이 같아요'),
+        f.mk ? null : x.start && x.due && x.due < x.start ? h('span', { style: 'color:#a3231b;font-weight:600' }, '종료일이 시작일보다 빨라요') : x.due && x.due < A.today && h('span', { style: 'color:#a3231b;font-weight:600' }, '종료일이 이미 지났어요'),
+        f.basis !== 'start' && x.due && all.some(function (y) { return x.prev.indexOf(y.k) >= 0 && y.due >= x.due; }) && h('span', { style: 'color:#a03c00;font-weight:600' }, '앞 업무와 종료일이 같거나 더 빨라요')),
+      open && h('div.pick', { style: 'margin:4px 0 4px 32px' }, all.filter(function (y) { return no.indexOf(y.k) < 0; }).length < 1 && h('p.sub', { style: 'padding:8px 0' }, '기다릴 수 있는 다른 태스크가 없어요.'), all.filter(function (y) { return no.indexOf(y.k) < 0; }).map(function (y) { return h('label.ck', null, h('input', { type: 'checkbox', k: 'xq' + x.k + y.k, checked: x.prev.indexOf(y.k) >= 0, onchange: function (e) { x.dep = true; x.prev = e.target.checked ? x.prev.concat([y.k]) : x.prev.filter(function (k) { return k !== y.k; }); draw(); } }), no2(y.k) + ' ' + (y.name || '이름 없는 태스크')); })));
   };
-  var must = [f.po, f.approver].concat(all.map(function (x) { return x.lead; })).concat(cur ? [].concat.apply([], cur.tasks.filter(function (t) { return t.status !== '완료'; }).map(function (t) { return [t.lead, t.sub]; })) : []).filter(Boolean);
+  var must = [f.po, f.spo].concat(all.map(function (x) { return x.lead; }), all.map(function (x) { return x.appr ? x.apr || f.approver : ''; })).concat(cur ? [].concat.apply([], cur.tasks.filter(function (t) { return t.status !== '완료'; }).map(function (t) { return [t.lead, t.sub]; })) : []).filter(Boolean);
   var noLead = all.filter(function (x) { return !x.lead; }).length, past = all.filter(function (x) { return x.due && x.due < A.today; }).length;
   if (!f.id) starts(f);
   var RG = f.ph.map(function (g) { return range(f.id ? cur ? cur.tasks.filter(function (t) { return t.phase === g.old; }) : [] : g.ts); }), PR = range(f.id && cur ? cur.tasks : all);
-  return h('div', { style: 'max-width:980px' }, h('button.tx', { k: 'back', onclick: back }, f.id ? '← 프로젝트로 돌아가기' : '← 프로젝트 목록'), h('h1', { style: 'margin-bottom:16px' }, f.id ? '프로젝트 수정' : '새 프로젝트'),
-    !f.id && h('div.card.form', { style: 'margin-bottom:14px;gap:10px' }, h('span.lb', null, '무엇으로 시작할까요?'), h('div.btns', null, A.tpls.map(function (t) { return h('button.pill', { k: 'tp' + t.id, 'aria-pressed': f.tpl === t.id ? 'true' : 'false', onclick: function () { setTpl(f, t); S.pick = null; draw(); } }, t.name); }), h('button.pill', { k: 'tp0', 'aria-pressed': f.tpl === '' ? 'true' : 'false', onclick: function () { setTpl(f, null); S.pick = null; draw(); } }, '직접 만들기')),
-      A.tpls.filter(function (t) { return t.id === f.tpl && !t.builtin && t.mgr; }).map(function (t) { return h('button.tx.red', { k: 'tpd', disabled: busy(), onclick: function () { if (!S.del) { S.del = true; draw(); return; } send('tpl_del', { id: t.id }, function () { S.del = false; setTpl(f, A.tpls[0]); }); draw(); } }, S.del ? '한 번 더 누르면 템플릿을 지워요' : '이 템플릿 지우기'); })),
+  return h('div', { style: 'max-width:980px' }, h('button.tx', { k: 'back', onclick: back }, f.id ? '← 프로젝트로 돌아가기' : f.mk ? '← 새 프로젝트' : '← 프로젝트 목록'), h('h1', { style: 'margin-bottom:16px' }, f.id ? '프로젝트 수정' : f.mk ? f.tid ? '템플릿 고치기' : '새 템플릿' : '새 프로젝트'),
+    f.mk && h('p.note', { style: 'margin:-6px 0 14px' }, f.tid ? '저장하면 다음에 만드는 프로젝트부터 적용돼요. 이미 만든 프로젝트는 그대로예요.' : '자주 하는 업무의 스텝과 태스크를 저장해 두는 곳이에요. 지난 프로젝트를 그대로 쓰려면 그 프로젝트를 열고 [템플릿으로 저장]을 누르세요.'),
+    !f.id && !f.tid && h('div.card.form', { style: 'margin-bottom:14px;gap:10px' }, h('span.lb', null, f.mk ? '무엇을 바탕으로 만들까요?' : '무엇으로 시작할까요?'), h('div.btns', null, h('button.pill.big', { k: 'tp0', 'aria-pressed': f.tpl === '' ? 'true' : 'false', onclick: function () { setTpl(f, null); S.pick = null; S.rn = null; S.del = false; draw(); } }, f.mk ? '빈 템플릿' : '직접 만들기'), A.tpls.map(function (t) { return h('button.pill.yl', { k: 'tp' + t.id, 'aria-pressed': f.tpl === t.id ? 'true' : 'false', 'aria-haspopup': f.tpl === t.id && !f.mk && t.mgr && isLead(A.me) ? 'dialog' : null, onclick: function () {
+        if (f.tpl === t.id && !f.mk && t.mgr && isLead(A.me)) { S.rn = t.id; S.del = false; S.err = ''; D.rnv = t.name; focusNext = 'rnv'; draw(); return; }
+        setTpl(f, t); S.pick = null; S.rn = null; S.del = false; draw(); } }, t.name, f.tpl === t.id && !f.mk && t.mgr && isLead(A.me) && h('span', { 'aria-hidden': 'true', style: 'margin-left:7px' }, '✎')); }), !f.mk && isLead(A.me) && h('button.pill.dash', { k: 'tpn1', onclick: function () { tplForm(null); } }, '+ 새 템플릿 만들기'))),
+    !f.mk && S.rn && A.tpls.filter(function (t) { return t.id === S.rn; }).map(function (t) { return tplPop(f, t); }),
     h('div.card.form', null,
-      h('label', null, h('span.lb', null, '프로젝트명'), inp('input.f', 'fn', { maxlength: 80, placeholder: T ? '예: 2월 시즌오프 세일' : '예: 27SS 봄 신상 론칭 준비' })),
-      h('div', null, h('span.lb', null, '유형'), h('div.btns', null, A.cats.map(function (c) { return h('button.pill', { k: 'fc' + c, 'aria-pressed': c === f.cat ? 'true' : 'false', onclick: function () { f.cat = c; draw(); } }, c); }))),
-      T ? h('div.g2', null, date('open', '오픈일'), date('close', '행사 종료일')) : h('div.g2', null, date('open', '오픈일 (선택)'), date('close', '행사 종료일 (선택)')),
-      h('div.auto', null, h('span', null, '프로젝트 기간'), h('b', null, rtxt(PR) || '태스크 날짜를 넣으면 자동으로 채워져요'), h('span', null, '가장 빠른 시작일부터 가장 늦은 종료일까지')),
-      h('div.g2', null, h('label', null, h('span.lb', null, '책임자 (PO)'), people('fpo', f.po, set('po'), null)), h('label', null, h('span.lb', null, '승인자'), people('fap', f.approver, set('approver'), null))),
-      h('label', null, h('span.lb', null, '가설 (선택)'), inp('textarea.f', 'fh', { rows: 2, maxlength: 500, placeholder: '이 프로젝트로 무엇을 검증하나요?' }))),
-    h('div.card.form', { style: 'margin-top:14px;display:block' }, h('div.bar', { style: 'margin-bottom:10px' }, h('h2', null, f.id ? '스텝' : '스텝과 태스크'), h('span.sub', null, f.id ? '이름과 순서를 바꿀 수 있어요.' : '태스크 ' + all.length + '개' + (noLead ? ' · 담당자 미정 ' + noLead + '개' : '') + (past ? ' · 종료일 지남 ' + past + '개' : ''))),
-      h('p.note', { style: 'margin-bottom:12px' }, '번호는 정리한 순서예요. 실제 일정은 날짜와 시작 조건으로 정해져요.'),
-      !f.id && h('div.how', null, h('p', null, h('b', null, '바로 시작'), '다른 업무와 상관없이 동시에 진행해요. 시작일은 오늘로 들어가요.'), h('p', null, h('b', null, '앞 업무 끝나야 시작'), '앞 업무의 결과물이 있어야 할 수 있는 일이에요. 시작일은 앞 업무 종료일 다음 날로 들어가요.')),
+      !f.mk && T && A.tpls.filter(function (t) { return t.id === f.tpl; }).map(function (t) { return h('p.tby', { k: 'tpby' }, '템플릿 설계: ', h('b', null, nm(t.by) ? nm(t.by) + (mem(t.by).rank ? ' ' + mem(t.by).rank : '') : '알 수 없음')); }),
+      h('div', null, h('label.lb.nl', { style: 'display:block' }, f.mk ? '템플릿 이름' : '프로젝트명'), h('div.nmb', null, inp('input.f.nf0', 'fn', { 'aria-label': f.mk ? '템플릿 이름' : '프로젝트명', maxlength: f.mk ? 60 : 80, placeholder: f.mk ? '예: 신상 론칭, 외부몰 기획전' : T && f.basis === 'start' ? '예: 외부몰 가격 반영 시간 줄이기' : T ? '예: 2월 시즌오프 세일' : '예: 27SS 봄 신상 론칭 준비' }), catSel(f))),
+      S.ct && catPop(f),
+      f.mk && h('div', null, h('span.lb', null, '일정은 어떻게 잡을까요?'), h('div.bs', { role: 'group' }, [['start', '시작일부터 차례로', '태스크마다 며칠 걸리는지만 적어요. 프로젝트를 만들 때 시작일만 넣으면 날짜가 자동으로 잡혀요.'], ['open', '오픈일에 맞춰', '태스크마다 오픈 며칠 전까지 끝낼지 적어요. 세일 행사나 신상 론칭처럼 오픈일이 정해진 일에 맞아요.']].map(function (v) {
+        return h('button', { k: 'bs' + v[0], 'aria-pressed': f.basis === v[0] ? 'true' : 'false', onclick: function () { if (f.basis !== v[0]) { setBasis(f, v[0]); draw(); } } }, h('b', null, v[1]), h('span', null, v[2])); }))),
+      !f.mk && goalBox(f),
+      !f.mk && h('div', null, h('div.g2', null,
+        h('label', null, h('span.lb', null, '책임자 (PO)'), people('fpo', f.po, function (v) { f.po = v; if (f.spo === v) f.spo = ''; draw(); }, null, { disabled: !!f.id && !f.own })),
+        h('div', null, h('div.lbr', null, h('span.lb', null, '서브책임자 (S.PO)'), h('button.lnk', { type: 'button', k: 'pwo', 'aria-haspopup': 'dialog', onclick: function () { S.pw = true; focusNext = 'pwx'; draw(); } }, '권한 보기')), (function () { var s = people('fspo', f.spo, set('spo'), '없음', { 'aria-label': '서브책임자', disabled: !!f.id && !f.own }); [].slice.call(s.options).forEach(function (o) { if (o.value && o.value === f.po) o.remove(); }); return s; })())),
+        f.id && !f.own ? h('p.note', { style: 'margin:8px 0 0' }, '책임자와 서브책임자는 책임자나 팀장만 바꿀 수 있어요.') : null),
+      S.pw && !f.mk && powPop(),
+      !f.mk && (f.basis === 'start' ? h('div.g2', null, date('s0', '프로젝트 시작일')) : T || f.ev || f.open ? h('div', null, h('div.g2', null, date('open', '행사 오픈일'), date('close', '행사 종료일')),
+        T ? h('p.note', { style: 'margin:8px 0 0' }, '행사 오픈일과 종료일에 맞춰 태스크 날짜가 자동으로 잡혀요.') : h('button.tx', { k: 'evx', style: 'margin-top:4px', onclick: function () { f.ev = false; f.open = f.close = ''; draw(); } }, '행사 날짜 빼기')) :
+        h('div', null, h('button.b2', { k: 'evo', onclick: function () { f.ev = true; focusNext = 'fopen'; draw(); } }, '+ 행사 날짜 넣기'), h('span.note', { style: 'margin-left:10px' }, '고객에게 여는 행사일 때만 넣어주세요.'))),
+      !f.mk && h('div.auto', null, h('span', null, '프로젝트 기간'), h('b', null, rtxt(PR) || '아직 없음'), h('span', null, '태스크 날짜를 따라 자동으로 정해져요'))),
+    h('div.card.form', { style: 'margin-top:14px;display:block' }, h('div.bar', { style: 'margin-bottom:10px' }, h('h2', null, f.id ? '스텝' : '스텝과 태스크'), h('span.sub', null, f.id ? '이름과 순서를 바꿀 수 있어요.' : '태스크 ' + all.length + '개' + (noLead ? ' · 담당자 미정 ' + noLead + '개' : '') + (past && !f.mk ? ' · 종료일 지남 ' + past + '개' : ''))),
+      T && !f.mk && h('p.only', null, '여기서 고치면 이번 프로젝트만 바뀌어요. 템플릿은 그대로 있어요.'),
+      h('p.note', { style: 'margin-bottom:12px' }, f.mk ? '번호는 정리한 순서예요. 태스크는 나중에 넣어도 돼요.' : '번호는 정리한 순서예요. 실제 일정은 날짜와 시작 조건으로 정해져요.'),
+      !f.id && h('div.how', null, h('p', null, h('b', null, '바로 시작'), '다른 업무와 상관없이 동시에 진행해요. ' + (f.mk && f.basis === 'open' ? '' : '시작일은 ' + (f.basis === 'start' ? '프로젝트 시작일로' : '오늘로') + ' 들어가요.')), h('p', null, h('b', null, '앞 업무 끝나야 시작'), '앞 업무의 결과물이 있어야 할 수 있는 일이에요. 시작일은 앞 업무가 끝난 다음 날로 들어가요.')),
       T && Object.keys(f.def).length > 0 && h('div.box', { style: 'margin:0 0 14px' }, h('p.note', null, '파트별 담당자를 고르면 그 파트의 태스크에 한 번에 들어가요. 아래에서 하나씩 바꿀 수도 있어요.'), h('div.g2', null, Object.keys(f.def).map(function (k) { return h('label', null, h('span.lb', null, k), people('fd' + k, f.def[k], function (v) { all.forEach(function (x) { if (x.part === k && x.lead === f.def[k]) x.lead = v; }); f.def[k] = v; draw(); }, '골라주세요')); }))),
       f.ph.map(function (g, i) {
-        return h('div.pp', null, h('div.ph1', null, h('span.st', null, '스텝 ' + (i + 1)), h('input.f', { k: 'gn' + g.id, value: g.name, maxlength: 40, 'aria-label': '스텝 이름', placeholder: '스텝 이름', oninput: function (e) { g.name = e.target.value; } }),
+        return h('div.pp', null, h('div.ph1', null, h('span.st', null, '스텝 ' + (i + 1)), h('div.gh', null, h('input.f.gt', { k: 'gn' + g.id, value: g.name, maxlength: 40, 'aria-label': '스텝 이름', placeholder: '스텝 이름', oninput: function (e) { g.name = e.target.value; } }), f.mk ? f.basis === 'start' && RG[i].a && RG[i].b && h('p.sr0', null, h('b', null, (diff(RG[i].a, f.s0) + 1) + '일째 – ' + (diff(RG[i].b, f.s0) + 1) + '일째')) : sline(RG, i)),
           h('button.ic', { k: 'gu' + g.id, disabled: i === 0, 'aria-label': g.name + ' 위로', onclick: function () { move(i, -1); } }, '↑'), h('button.ic', { k: 'gd' + g.id, disabled: i === f.ph.length - 1, 'aria-label': g.name + ' 아래로', onclick: function () { move(i, 1); } }, '↓'),
           h('button.ic', { k: 'gx' + g.id, disabled: !!g.n, title: g.n ? '태스크가 있어서 뺄 수 없어요' : '', 'aria-label': g.name + ' 빼기', onclick: function () { g.ts.slice().forEach(drop); f.ph.splice(f.ph.indexOf(g), 1); draw(); } }, '✕')),
-          sline(RG, i), f.id ? g.n > 0 && h('p.sub', { style: 'margin-top:6px' }, '태스크 ' + g.n + '개') : [g.ts.length > 0 && h('div.tg.th0', { 'aria-hidden': 'true' }, h('span'), h('span', null, '태스크'), h('span', null, '담당자'), h('span', null, '시작일'), h('span', null, '종료일 (마감)'), h('span')), g.ts.map(function (x, j) { return tk(x, j, g); }), h('button.tx', { k: 'ga' + g.id, style: 'margin-top:8px', onclick: function () { var k = uid(); g.ts.push({ k: k, name: '', lead: '', start: A.today, due: '', off: null, prev: [], appr: false, file: false, brief: '' }); focusNext = 'xn' + k; draw(); } }, '+ 태스크 추가')]);
+          f.id ? g.n > 0 && h('p.sub', { style: 'padding:8px 14px' }, '태스크 ' + g.n + '개') : [g.ts.length > 0 && h('div.tg.th0', { 'aria-hidden': 'true' }, h('span'), h('span', null, '태스크'), h('span', null, '담당자'), f.mk ? h('span', { style: 'grid-column:span 2' }, f.basis === 'start' ? '걸리는 기간 (주말 포함)' : '언제까지 끝내나요?') : [h('span', null, '시작일'), h('span', null, '종료일 (마감)')], h('span')), g.ts.map(function (x, j) { return tk(x, j, g); }), h('button.tx', { k: 'ga' + g.id, style: 'min-height:36px;margin:2px 0 4px 46px', onclick: function () { var k = uid(); g.ts.push({ k: k, name: '', lead: '', dur: null, base: 'open', start: A.today, due: '', off: null, prev: [], appr: false, file: false, brief: '' }); focusNext = 'xn' + k; draw(); } }, '+ 태스크 추가')]);
       }),
       h('button.tx', { k: 'fpa', style: 'margin-top:10px', onclick: function () { var g = { id: uid(), name: '', ts: [] }; f.ph.push(g); focusNext = 'gn' + g.id; draw(); } }, '+ 스텝 추가')),
-    h('div.card.form', { style: 'margin-top:14px;gap:10px' }, h('h2', null, '멤버'), h('p.sub', null, '책임자, 승인자, 태스크 담당자는 자동으로 들어가요.'), h('div.btns', null, A.team.filter(function (m) { return m.on || f.members.indexOf(m.id) >= 0; }).map(function (m) { var lock = must.indexOf(m.id) >= 0, on = lock || f.members.indexOf(m.id) >= 0; return h('button.pill', { k: 'fm' + m.id, 'aria-pressed': on ? 'true' : 'false', disabled: lock, onclick: function () { f.members = on ? f.members.filter(function (i) { return i !== m.id; }) : f.members.concat([m.id]); draw(); } }, m.name); }))),
-    h('div', { style: 'margin-top:12px' }, errBox()),
-    h('div.btns', { style: 'margin-top:12px;justify-content:space-between' }, h('div.btns', null, h('button.b1', { k: 'fs', disabled: busy(), onclick: save }, busy() ? '저장 중' : f.id ? '저장' : '프로젝트 만들기'), h('button.b2', { k: 'fx', onclick: back }, '취소')),
-      f.id && h('button.tx', { k: 'far', disabled: busy(), onclick: function () { send('p_archive', { pid: f.id, on: true }, function () { go('list', { pid: null, toast: '보관했어요. 목록 아래에서 다시 꺼낼 수 있어요.' }); }); draw(); } }, '프로젝트 보관')));
+    !f.mk && h('div.card.form', { style: 'margin-top:14px;gap:10px' }, h('h2', null, '멤버'), h('p.sub', null, '책임자, 서브책임자, 태스크 담당자, 승인할 사람은 자동으로 들어가요.'), h('div.btns', null, A.team.filter(function (m) { return m.on || f.members.indexOf(m.id) >= 0; }).map(function (m) { var lock = must.indexOf(m.id) >= 0, on = lock || f.members.indexOf(m.id) >= 0; return h('button.pill', { k: 'fm' + m.id, 'aria-pressed': on ? 'true' : 'false', disabled: lock, onclick: function () { f.members = on ? f.members.filter(function (i) { return i !== m.id; }) : f.members.concat([m.id]); draw(); } }, m.name); }))),
+    h('div', { style: 'margin-top:12px' }, !S.rn && !S.ct && errBox()),
+    h('div.btns', { style: 'margin-top:12px;justify-content:space-between' }, h('div.btns', null, h('button.b1', { k: 'fs', disabled: busy(), onclick: save }, busy() ? '저장 중' : f.id ? '저장' : f.mk ? '템플릿 저장' : '프로젝트 만들기'), h('button.b2', { k: 'fx', onclick: back }, '취소')),
+      f.id && f.own && h('button.tx', { k: 'far', disabled: busy(), onclick: function () { send('p_archive', { pid: f.id, on: true }, function () { go('list', { pid: null, toast: '보관했어요. 목록 아래에서 다시 꺼낼 수 있어요.' }); }); draw(); } }, '프로젝트 보관')));
 }
 /* 파트 설정(관리자): 파트별 흐름, 파트리더가 보는 범위, 다른 파트로 넘길 때의 산출물 규칙이 이 값을 쓴다 */
 function vPeople() {
-  var sel = function (m, k, opts, none) { var s = h('select.f', { k: 'pp' + k + m.id, disabled: busy(), 'aria-label': m.name + (k === 'part' ? ' 파트' : ' 직위'), onchange: function (e) { var v = { u: m.id, part: m.part, title: m.title }; v[k] = e.target.value; send('people', v); draw(); } }, opts.map(function (o) { return h('option', { value: o }, o || none); })); s.value = m[k] || ''; return s; };
+  var sel = function (m, k, opts, none) { var s = h('select.f', { k: 'pp' + k + m.id, disabled: busy(), 'aria-label': m.name + (k === 'part' ? ' 파트' : k === 'rank' ? ' 직급' : ' 직위'), onchange: function (e) { var v = { u: m.id, part: m.part, title: m.title, rank: m.rank || '' }; v[k] = e.target.value; send('people', v); draw(); } }, opts.map(function (o) { return h('option', { value: o }, o || none); })); s.value = m[k] || ''; return s; };
   return h('div', { style: 'max-width:680px' }, h('button.tx', { k: 'back', onclick: function () { go('mine'); } }, '← 내 업무'), h('h1', { style: 'margin-bottom:8px' }, '파트 설정'),
     h('p.note', { style: 'margin-bottom:14px' }, '고르면 바로 저장돼요. 파트리더는 자기 파트원의 업무를, 팀장은 모두의 업무를 볼 수 있어요.'), h('div', null, errBox()),
-    h('div.card', null, A.team.filter(function (m) { return m.on; }).map(function (m) { return h('div.row', null, h('span.grow', { style: 'flex-basis:120px' }, h('b', null, m.name)), h('span', { style: 'width:150px' }, sel(m, 'part', [''].concat(A.parts), '파트 미정')), h('span', { style: 'width:130px' }, sel(m, 'title', A.titles, '팀원'))); })));
+    h('div.card', null, A.team.filter(function (m) { return m.on; }).map(function (m) { return h('div.row', null, h('span.grow', { style: 'flex-basis:120px' }, h('b', null, m.name)), h('span', { style: 'width:130px' }, sel(m, 'rank', ['', '부장', '차장', '과장', '대리', '사원'], '직급 미정')), h('span', { style: 'width:150px' }, sel(m, 'part', [''].concat(A.parts), '파트 미정')), h('span', { style: 'width:130px' }, sel(m, 'title', A.titles, '팀원'))); })));
 }
 
 /* ── 그리기 ──────────────────────────────────────────── */
@@ -15341,7 +15881,7 @@ function render() {
   if (fk) { var el = null, all = app.querySelectorAll('[data-k]'); for (var i = 0; i < all.length; i++) if (all[i].getAttribute('data-k') === fk) el = all[i]; if (el && !(el.closest('[inert]'))) { el.focus({ preventScroll: !focusNext || !!t }); if (sel && sel[0] !== null && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch (x) {} } }
   focusNext = null;
 }
-try { var z = JSON.parse(sessionStorage.getItem('ww') || '{}'); if (z.v) S.view = z.v; S.tab = z.t || null; if (z.d) S.dv = z.d; if (typeof z.h === 'string') S.hp = z.h; if (typeof z.w === 'string') S.hw = z.w; if (z.s === 'list' || z.s === 'home') S.screen = z.s; if (z.s === 'detail') { S.screen = 'detail'; S.pid = z.p; } } catch (x) {}
+try { var z = JSON.parse(sessionStorage.getItem('ww') || '{}'); if (z.v) S.view = z.v; S.tab = z.t || null; if (z.d) S.dv = z.d; if (z.m) S.mem = z.m; if (typeof z.h === 'string') S.hp = z.h; if (typeof z.w === 'string') S.hw = z.w; if (z.s === 'list' || z.s === 'home') S.screen = z.s; if (z.s === 'detail') { S.screen = 'detail'; S.pid = z.p; } } catch (x) {}
 post('streamlit:componentReady', { apiVersion: 1 });
 </script></body></html>
 """
