@@ -15181,6 +15181,8 @@ post('streamlit:componentReady', { apiVersion: 1 });
 #     → 그 매장의 매출 − 제품원가는 "비용 미확인 매장" 줄에서 같은 금액을 빼 이익 0으로 둔다(직접이익 = 공식 손익 매장 기준).
 #   · 제품매출원가도 매출 DB의 원가(VAT+)를 1.1로 나눠 쓴다(중태님 확정 2026-12-23). 원가가 비었거나 0인 거래는
 #     같은 품번 평균 단가(cvx_unit_cost)로, 그래도 없으면 같은 해 '최초판매금액 대비 원가 비율'로 채우고 비중을 화면에 알린다.
+#   · 회계상 매출원가는 연차별로 일부만 반영한다: 신상·내년신상 100% / 1년차 60% / 2년차 30% / 3년차 이상 0%
+#     (1~4년차는 중태님 확정 2026-12-24. 5년차 이상 0%와 연차 모름 100%는 확인 전 가정)
 # ==============================================================================
 _PNL_KEYS = ("rev", "cogs", "prov", "fee", "promo", "coup", "logi", "ad", "shoot", "samp", "ship",
              "comm", "sub", "labor", "exp")
@@ -15271,11 +15273,31 @@ _PNL_OFF_CODES = {"0D030", "SD148", "SD155", "SD158", "SD159", "SD160", "SD162",
 _PNL_OWN = "SD065"   # 자사몰(온라인통합몰)
 
 
+# 회계상 제품매출원가에 반영하는 비율(연차별). 여기 없는 연차 라벨(모름)은 100%로 본다.
+_PNL_AGE_RATE = {"내년신상": 1.0, "신상": 1.0, "1년차": 0.6, "2년차": 0.3, "3년차 이상": 0.0}
+_PNL_AGE_NONE = "연차 모름"
+
+
+def _pnl_age(df, ok):
+    """거래줄 → 연차 묶음(내년신상/신상/1년차/2년차/3년차 이상/연차 모름)."""
+    n = int(ok.sum())
+    if "연차" not in df.columns:
+        return np.full(n, _PNL_AGE_NONE, dtype=object)
+    lab = df.loc[ok, "연차"].astype(str).str.strip().reset_index(drop=True)
+    yrs = pd.to_numeric(lab.str.extract(r"^(\d+)년차$")[0], errors="coerce")
+    lab = lab.where(~(yrs >= 3), "3년차 이상")
+    return lab.where(lab.isin(list(_PNL_AGE_RATE)), _PNL_AGE_NONE).to_numpy(dtype=object)
+
+
 def _pnl_fill_cost(df, ok, t):
-    """t에 cost(부가세 제외)와 how(0 ERP 값 / 1 품번 평균 / 2 비율 추정)를 채운다. 쓸 원가가 없는 해가 있으면 False."""
+    """t에 raw(ERP 원가, 부가세 제외)·how(0 ERP 값 / 1 품번 평균 / 2 비율 추정)·age(연차 묶음)와
+    cost(raw × 연차별 회계 반영률)를 채운다. 쓸 원가가 없는 해가 있으면 False."""
     if not {"원가(VAT+)", "품번", "_수량"} <= set(df.columns):
         return False
     c = df.loc[ok, "원가(VAT+)"].to_numpy(dtype="float64") / 1.1
+    # 반품(수량 음수) 줄의 원가가 양수로 들어 있으면 빼야 할 원가가 더해지므로 부호를 맞춘다
+    t["flip"] = (df.loc[ok, "_수량"].to_numpy(dtype="float64") < 0) & (c > 0)
+    c = np.where(t["flip"], -c, c)
     how = np.where(np.isfinite(c) & (c != 0), 0, 2)
     unit = cvx_unit_cost(df)
     unit = unit[unit > 0]
@@ -15290,7 +15312,8 @@ def _pnl_fill_cost(df, ok, t):
         if not k.any() or base <= 0 or np.nansum(c[k]) <= 0:
             return False
         c[m] = np.nan_to_num(tag[m]) * (np.nansum(c[k]) / base)
-    t["cost"], t["how"] = c, how
+    t["raw"], t["how"], t["age"] = c, how, _pnl_age(df, ok)
+    t["cost"] = c * t["age"].map(_PNL_AGE_RATE).fillna(1.0).to_numpy(dtype="float64")
     return True
 
 
@@ -15345,6 +15368,10 @@ def _pnl_live(df, data):
         for y, x in (("25", t25), ("26", t26)):   # 원가 출처별 비중(최초판매금액 기준): ERP 값 / 품번 평균 / 추정
             w = x["tag"].abs()
             out["cost"]["src" + y] = [float(w[x["how"] == k].sum() / w.sum()) for k in (0, 1, 2)]
+            out["cost"]["noage" + y] = float(w[x["age"] == _PNL_AGE_NONE].sum() / w.sum())
+        # 팀장 확인용: 연차별 원가(전체 매장, 데이터가 있는 날까지)와 반품 줄 원가 부호를 바로잡은 금액
+        out["age"] = {y: x.groupby("age")[["rev", "tag", "raw", "cost"]].sum() for y, x in (("25", t25), ("26", t26))}
+        out["flip"] = {y: float(x.loc[x["flip"], "raw"].sum() * -2) for y, x in (("25", t25), ("26", t26))}
         c = t25[~t25["off"]]
         w = c["tag"].abs()
         out["cost"]["has25"] = (w.where(c["how"] == 0, 0.0).groupby(c["m"]).sum() / w.groupby(c["m"]).sum()
@@ -15385,9 +15412,12 @@ def _pnl_cost_notes(data, live):
         return ["ERP 매출 데이터에서 원가를 읽지 못해 26년 제품원가는 추정으로 보여드려요."]
     prof = sum(a["rev"] - sum(a[k] for k in _PNL_KEYS if k != "rev") for a in data["a25"])
     diff = sum(c["sc25"]) - sum(a["cogs"] for a in data["a25"])
-    return ["제품매출원가는 ERP 매출 데이터의 원가를 1.1로 나눈 값이에요. 원가가 비어 있는 거래는 같은 품번의 평균 원가로, "
+    rate = ", ".join(f"{k} {v * 100:.0f}%" for k, v in _PNL_AGE_RATE.items())
+    return [f"제품매출원가는 ERP 매출 데이터의 원가를 1.1로 나누고, 회계 기준에 맞춰 연차별로 일부만 반영한 값이에요({rate}). "
+            "연차는 판매한 해 기준이라 같은 상품도 25년과 26년의 반영률이 달라요. 연차를 모르는 상품은 100% 반영했어요.",
+            "원가가 비어 있는 거래는 같은 품번의 평균 원가로, "
             "그것도 없으면 같은 해의 최초판매가 대비 원가 비율로 채웠어요.",
-            f"공식 손익 매장만 보면 25년 ERP 원가는 공식 제품매출원가보다 {abs(diff) / 1e8:.1f}억 {'많아요' if diff > 0 else '적어요'}. "
+            f"공식 손익 매장만 보면 연차별 반영률을 적용한 25년 ERP 원가는 공식 제품매출원가보다 {abs(diff) / 1e8:.1f}억 {'많아요' if diff > 0 else '적어요'}. "
             f"그래서 25년 직접이익이 공식 {prof / 1e8:.1f}억이 아니라 {(prof - diff) / 1e8:.1f}억으로 나와요."]
 
 
@@ -15397,12 +15427,28 @@ def _pnl_cost_check(data, live):
     if not c:
         return
     with st.expander("🔎 25년 원가 비교: ERP 원가와 공식 손익 (팀장 전용)"):
+        tot, off = sum(c["sc25"]), sum(a["cogs"] for a in data["a25"])
+        st.markdown(f"**25년 합계: 연차별 반영 후 ERP 원가 {tot / 1e6:,.0f} · 공식 제품매출원가 {off / 1e6:,.0f} "
+                    f"(차이 {(tot - off) / 1e6:+,.0f})**")
         st.caption("백만원, 부가세 제외. 공식 손익에 들어가는 매장만 비교해요. 'ERP에 원가 있는 비중'이 낮은 달은 "
                    "품번 평균이나 비율로 채운 값이 많아 차이가 클 수 있어요.")
-        rows = [{"월": f"{i + 1}월", "ERP 원가": round(e / 1e6), "공식 제품매출원가": round(a["cogs"] / 1e6),
+        rows = [{"월": f"{i + 1}월", "ERP 원가(연차별 반영 후)": round(e / 1e6), "공식 제품매출원가": round(a["cogs"] / 1e6),
                  "차이": round((e - a["cogs"]) / 1e6), "ERP에 원가 있는 비중": f"{h * 100:.0f}%"}
                 for i, (e, h, a) in enumerate(zip(c["sc25"], c["has25"], data["a25"]))]
         st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=458)
+        for y, g in live["age"].items():
+            st.markdown(f"**{y}년 연차별 원가** (전체 매장, 백만원)")
+            g = g.reindex([k for k in (*_PNL_AGE_RATE, _PNL_AGE_NONE) if k in g.index])
+            st.dataframe(pd.DataFrame({
+                "연차": g.index, "매출": (g["rev"] / 1e6).round().to_numpy(), "ERP 원가": (g["raw"] / 1e6).round().to_numpy(),
+                "정가 대비 원가": [f"{a / b * 100:.1f}%" if b else "–" for a, b in zip(g["raw"], g["tag"])],
+                "반영률": [f"{_PNL_AGE_RATE.get(k, 1.0) * 100:.0f}%" for k in g.index],
+                "반영한 원가": (g["cost"] / 1e6).round().to_numpy()}), hide_index=True, use_container_width=True)
+        if any(live["flip"].values()):
+            st.caption("반품 거래의 원가가 더해져 있어 빼는 것으로 바로잡았어요. 바로잡기 전보다 줄어든 ERP 원가(반영률 적용 전): "
+                       + ", ".join(f"{y}년 {v / 1e6:,.0f}백만원" for y, v in live["flip"].items()))
+        else:
+            st.caption("반품 거래의 원가는 ERP에서 이미 빼는 값(음수)으로 들어 있어요.")
 
 
 def _pnl_upload(cur):
@@ -15642,7 +15688,7 @@ const LS='pnl-sim-v1',store=()=>{try{localStorage.setItem(LS,JSON.stringify(save
 $('sv').onclick=()=>{saved=[...saved,{...st}].slice(-3);store();scen(calc(st))};$('cl').onclick=()=>{saved=[];store();scen(calc(st))};
 $('mon').innerHTML=E.map((_,i)=>`<button data-m="${i+1}">${i+1}월</button>`).join('');
 $('mon').onclick=e=>{if(e.target.dataset.m){mo=+e.target.dataset.m;pl()}};$('vw').onclick=e=>{if(e.target.dataset.v){view=e.target.dataset.v;pl()}};$('bv').onclick=e=>{if(e.target.dataset.v){bv=e.target.dataset.v;pl()}};$('det').onchange=pl;
-for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). 나머지는 공식 손익 파일의 값이거나 추정이에요.${C?`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';
+for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). 나머지는 공식 손익 파일의 값이거나 추정이에요.${C?`<br>제품매출원가에는 회계 기준대로 신상 100%, 1년차 60%, 2년차 30%, 3년차 이상 0%만 반영했어요.${C.noage25+C.noage26>.0005?` 연차를 몰라 100% 반영한 비중은 25년 ${(C.noage25*100).toFixed(1)}%, 26년 ${(C.noage26*100).toFixed(1)}%예요.`:''}${C.src25[0]>.9995&&C.src26[0]>.9995?'':`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';
 pl();load('e26');
 let lw=0;const ro=new ResizeObserver(()=>{const w=$('mc').clientWidth;if(w==lw)return;lw=w;bars('mc',A25.map(prof),E.map(prof),'25년','26년');sim()});ro.observe($('mc'));
 }
