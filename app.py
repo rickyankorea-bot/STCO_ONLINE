@@ -15181,8 +15181,10 @@ post('streamlit:componentReady', { apiVersion: 1 });
 #     → 그 매장의 매출 − 제품원가는 "비용 미확인 매장" 줄에서 같은 금액을 빼 이익 0으로 둔다(직접이익 = 공식 손익 매장 기준).
 #   · 제품매출원가도 매출 DB의 원가(VAT+)를 1.1로 나눠 쓴다(중태님 확정 2026-12-23). 원가가 비었거나 0인 거래는
 #     같은 품번 평균 단가(cvx_unit_cost)로, 그래도 없으면 같은 해 '최초판매금액 대비 원가 비율'로 채우고 비중을 화면에 알린다.
-#   · 회계상 매출원가는 연차별로 일부만 반영한다: 신상·내년신상 100% / 1년차 60% / 2년차 30% / 3년차 이상 0%
+#   · 제품매출원가는 연차별로 일부만 반영한다(내부 관리 기준): 신상·내년신상 100% / 1년차 60% / 2년차 30% / 3년차 이상 0%
 #     (1~4년차는 중태님 확정 2026-12-24. 5년차 이상 0%와 연차 모름 100%는 확인 전 가정)
+#     공식 손익(회사 외부 자료)은 다른 기준이다: 1년차 90% / 2년차 60% / 3년차 이상 0% (중태님 확인 2026-12-24)
+#     → 화면에서 '내부 관리 / 공식'을 전환해 본다(기본 내부 관리). 26년 목표는 공식 손익계획 숫자라 전환해도 그대로다.
 # ==============================================================================
 _PNL_KEYS = ("rev", "cogs", "prov", "fee", "promo", "coup", "logi", "ad", "shoot", "samp", "ship",
              "comm", "sub", "labor", "exp")
@@ -15273,8 +15275,9 @@ _PNL_OFF_CODES = {"0D030", "SD148", "SD155", "SD158", "SD159", "SD160", "SD162",
 _PNL_OWN = "SD065"   # 자사몰(온라인통합몰)
 
 
-# 회계상 제품매출원가에 반영하는 비율(연차별). 여기 없는 연차 라벨(모름)은 100%로 본다.
+# 제품매출원가에 반영하는 비율(연차별) — 내부 관리 기준. 여기 없는 연차 라벨(모름)은 100%로 본다.
 _PNL_AGE_RATE = {"내년신상": 1.0, "신상": 1.0, "1년차": 0.6, "2년차": 0.3, "3년차 이상": 0.0}
+_PNL_AGE_RATE_OFF = {"내년신상": 1.0, "신상": 1.0, "1년차": 0.9, "2년차": 0.6, "3년차 이상": 0.0}   # 공식 손익 기준
 _PNL_AGE_NONE = "연차 모름"
 
 
@@ -15291,7 +15294,7 @@ def _pnl_age(df, ok):
 
 def _pnl_fill_cost(df, ok, t):
     """t에 raw(ERP 원가, 부가세 제외)·how(0 ERP 값 / 1 품번 평균 / 2 비율 추정)·age(연차 묶음)와
-    cost(raw × 연차별 회계 반영률)를 채운다. 쓸 원가가 없는 해가 있으면 False."""
+    cost(raw × 내부 관리 기준 반영률)·cost_off(raw × 공식 손익 기준 반영률)를 채운다. 쓸 원가가 없는 해가 있으면 False."""
     if not {"원가(VAT+)", "품번", "_수량"} <= set(df.columns):
         return False
     c = df.loc[ok, "원가(VAT+)"].to_numpy(dtype="float64") / 1.1
@@ -15313,7 +15316,8 @@ def _pnl_fill_cost(df, ok, t):
             return False
         c[m] = np.nan_to_num(tag[m]) * (np.nansum(c[k]) / base)
     t["raw"], t["how"], t["age"] = c, how, _pnl_age(df, ok)
-    t["cost"] = c * t["age"].map(_PNL_AGE_RATE).fillna(1.0).to_numpy(dtype="float64")
+    for col, rate in (("cost", _PNL_AGE_RATE), ("cost_off", _PNL_AGE_RATE_OFF)):
+        t[col] = c * t["age"].map(rate).fillna(1.0).to_numpy(dtype="float64")
     return True
 
 
@@ -15361,14 +15365,17 @@ def _pnl_live(df, data):
            "pace": r25[lm - 1] / ly_all if part else 1.0,
            "space": data["a25"][lm - 1]["rev"] / ly_off if part else 1.0}
     if cost:
-        def cost_by_month(x):
-            return x.groupby("m")["cost"].sum().reindex(range(1, 13), fill_value=0.0).tolist()
+        def cost_by_month(x, col="cost"):
+            return x.groupby("m")[col].sum().reindex(range(1, 13), fill_value=0.0).tolist()
         out["cost"] = {"c25": cost_by_month(t25), "sc25": cost_by_month(t25[~t25["off"]]),
                        "c26": cost_by_month(t26), "sc26": cost_by_month(t26[~t26["off"]])}
         for y, x in (("25", t25), ("26", t26)):   # 원가 출처별 비중(최초판매금액 기준): ERP 값 / 품번 평균 / 추정
             w = x["tag"].abs()
             out["cost"]["src" + y] = [float(w[x["how"] == k].sum() / w.sum()) for k in (0, 1, 2)]
             out["cost"]["noage" + y] = float(w[x["age"] == _PNL_AGE_NONE].sum() / w.sum())
+        # 화면의 '내부 관리 / 공식' 전환용: 공식 손익 기준 반영률로 계산한 같은 값
+        out["cost"]["off"] = {"c25": cost_by_month(t25, "cost_off"), "sc25": cost_by_month(t25[~t25["off"]], "cost_off"),
+                              "c26": cost_by_month(t26, "cost_off"), "sc26": cost_by_month(t26[~t26["off"]], "cost_off")}
         # 팀장 확인용: 연차별 원가(전체 매장, 데이터가 있는 날까지)와 반품 줄 원가 부호를 바로잡은 금액
         out["age"] = {y: x.groupby("age")[["rev", "tag", "raw", "cost"]].sum() for y, x in (("25", t25), ("26", t26))}
         out["flip"] = {y: float(x.loc[x["flip"], "raw"].sum() * -2) for y, x in (("25", t25), ("26", t26))}
@@ -15410,15 +15417,18 @@ def _pnl_cost_notes(data, live):
     c = live.get("cost")
     if not c:
         return ["ERP 매출 데이터에서 원가를 읽지 못해 26년 제품원가는 추정으로 보여드려요."]
+    rate, rate_off = (", ".join(f"{k} {v * 100:.0f}%" for k, v in t.items()) for t in (_PNL_AGE_RATE, _PNL_AGE_RATE_OFF))
+    off = sum(a["cogs"] for a in data["a25"])
     prof = sum(a["rev"] - sum(a[k] for k in _PNL_KEYS if k != "rev") for a in data["a25"])
-    diff = sum(c["sc25"]) - sum(a["cogs"] for a in data["a25"])
-    rate = ", ".join(f"{k} {v * 100:.0f}%" for k, v in _PNL_AGE_RATE.items())
-    return [f"제품매출원가는 ERP 매출 데이터의 원가를 1.1로 나누고, 회계 기준에 맞춰 연차별로 일부만 반영한 값이에요({rate}). "
+    c_in, c_off = sum(c["sc25"]), sum(c["off"]["sc25"])
+    return ["제품매출원가는 ERP 매출 데이터의 원가를 1.1로 나누고 연차별로 일부만 반영한 값이에요. "
+            f"내부 관리 기준은 {rate}, 공식 기준은 {rate_off}예요. "
             "연차는 판매한 해 기준이라 같은 상품도 25년과 26년의 반영률이 달라요. 연차를 모르는 상품은 100% 반영했어요.",
             "원가가 비어 있는 거래는 같은 품번의 평균 원가로, "
             "그것도 없으면 같은 해의 최초판매가 대비 원가 비율로 채웠어요.",
-            f"공식 손익 매장만 보면 연차별 반영률을 적용한 25년 ERP 원가는 공식 제품매출원가보다 {abs(diff) / 1e8:.1f}억 {'많아요' if diff > 0 else '적어요'}. "
-            f"그래서 25년 직접이익이 공식 {prof / 1e8:.1f}억이 아니라 {(prof - diff) / 1e8:.1f}억으로 나와요."]
+            f"공식 손익 매장만 보면 25년 제품원가는 내부 관리 기준 {c_in / 1e8:.1f}억, 공식 기준 {c_off / 1e8:.1f}억, 공식 손익 파일 "
+            f"{off / 1e8:.1f}억이에요. 25년 직접이익은 차례로 {(prof + off - c_in) / 1e8:.1f}억, {(prof + off - c_off) / 1e8:.1f}억, "
+            f"{prof / 1e8:.1f}억이에요. 공식 기준으로 바꿔도 파일과 똑같지는 않으니, 회사에 보고하는 25년 숫자는 공식 손익 파일을 써 주세요."]
 
 
 def _pnl_cost_check(data, live):
@@ -15427,17 +15437,21 @@ def _pnl_cost_check(data, live):
     if not c:
         return
     with st.expander("🔎 25년 원가 비교: ERP 원가와 공식 손익 (팀장 전용)"):
-        tot, off = sum(c["sc25"]), sum(a["cogs"] for a in data["a25"])
-        st.markdown(f"**25년 합계: 연차별 반영 후 ERP 원가 {tot / 1e6:,.0f} · 공식 제품매출원가 {off / 1e6:,.0f} "
-                    f"(차이 {(tot - off) / 1e6:+,.0f})**")
-        st.caption("백만원, 부가세 제외. 공식 손익에 들어가는 매장만 비교해요. 'ERP에 원가 있는 비중'이 낮은 달은 "
+        inn, ext, off = sum(c["sc25"]), sum(c["off"]["sc25"]), sum(a["cogs"] for a in data["a25"])
+        st.markdown("**내부 관리 기준과 공식 손익은 원가 반영률이 달라요.**\n\n"
+                    "| 25년 합계 (백만원) | 1년차 | 2년차 | 3년차 이상 | 제품원가 |\n|---|---|---|---|---|\n"
+                    f"| 내부 관리 기준 (ERP 원가) | 60% | 30% | 0% | {inn / 1e6:,.0f} |\n"
+                    f"| 공식 기준으로 계산 (ERP 원가) | 90% | 60% | 0% | {ext / 1e6:,.0f} |\n"
+                    f"| 공식 손익 파일 | 90% | 60% | 0% | {off / 1e6:,.0f} |")
+        st.caption("부가세 제외. 공식 손익에 들어가는 매장만 비교해요. 'ERP에 원가 있는 비중'이 낮은 달은 "
                    "품번 평균이나 비율로 채운 값이 많아 차이가 클 수 있어요.")
-        rows = [{"월": f"{i + 1}월", "ERP 원가(연차별 반영 후)": round(e / 1e6), "공식 제품매출원가": round(a["cogs"] / 1e6),
-                 "차이": round((e - a["cogs"]) / 1e6), "ERP에 원가 있는 비중": f"{h * 100:.0f}%"}
-                for i, (e, h, a) in enumerate(zip(c["sc25"], c["has25"], data["a25"]))]
+        rows = [{"월": f"{i + 1}월", "ERP 원가(내부 관리 기준)": round(e / 1e6), "ERP 원가(공식 기준)": round(x / 1e6),
+                 "공식 손익": round(a["cogs"] / 1e6), "공식 기준 차이": round((x - a["cogs"]) / 1e6),
+                 "ERP에 원가 있는 비중": f"{h * 100:.0f}%"}
+                for i, (e, x, h, a) in enumerate(zip(c["sc25"], c["off"]["sc25"], c["has25"], data["a25"]))]
         st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=458)
         for y, g in live["age"].items():
-            st.markdown(f"**{y}년 연차별 원가** (전체 매장, 백만원)")
+            st.markdown(f"**{y}년 연차별 원가** (전체 매장, 내부 관리 기준, 백만원)")
             g = g.reindex([k for k in (*_PNL_AGE_RATE, _PNL_AGE_NONE) if k in g.index])
             st.dataframe(pd.DataFrame({
                 "연차": g.index, "매출": (g["rev"] / 1e6).round().to_numpy(), "ERP 원가": (g["raw"] / 1e6).round().to_numpy(),
@@ -15514,7 +15528,7 @@ p{margin:0 0 12px;max-width:68ch}.s{color:var(--sub);font-size:14px}
 .pos{color:var(--up)}.neg{color:var(--down)}
 .kpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:3px solid var(--ink);margin-top:24px}
 .kpi div{padding:14px 14px 4px 0}.kpi b{display:block;font-size:clamp(24px,3vw,36px);line-height:1.15;font-weight:800;letter-spacing:-.02em}.kpi span{font-size:14px;color:var(--sub);display:block}
-.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:16px 0}
+[hidden]{display:none!important}.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:16px 0}
 .seg{display:flex;overflow-x:auto;border:1px solid var(--ink);border-radius:4px;max-width:100%}
 button{font:600 15px/1 inherit;font-family:inherit;color:var(--ink);background:none;border:1px solid var(--ink);border-radius:4px;min-height:44px;padding:0 14px;cursor:pointer;white-space:nowrap}
 .seg button{border:0;border-radius:0;border-right:1px solid var(--line);flex:none;min-width:44px;padding:0 11px}.seg button:last-child{border:0}
@@ -15555,9 +15569,10 @@ section{margin-top:44px}
 <div class="band"><div class="in">
 <h1 id="hl"></h1>
 <p id="hs"></p>
+<div class="bar" id="bbar" hidden><b>제품원가 기준</b><div class="seg" id="bb"><button data-b="in">내부 관리</button><button data-b="off">공식</button></div><span class="s" id="bt" style="flex:1 1 320px"></span></div>
 <div class="kpi" id="kpi"></div>
 
-<section><div class="bar"><h2 style="margin:0;flex:1 1 220px">손익계산서</h2><div class="seg" id="vw"><button data-v="s">당월·누계</button><button data-v="m">월별 펼치기</button></div><label class="ck"><input type="checkbox" id="det" checked>세부 계정 보기</label></div>
+<section><div class="bar"><h2 style="margin:0;flex:1 1 220px">손익계산서 <span id="bs" class="s" style="font-weight:600;letter-spacing:0"></span></h2><div class="seg" id="vw"><button data-v="s">당월·누계</button><button data-v="m">월별 펼치기</button></div><label class="ck"><input type="checkbox" id="det" checked>세부 계정 보기</label></div>
 <div class="seg" id="mon" aria-label="기준월"></div>
 <p class="s" id="src" style="margin:12px 0 4px"></p>
 <p class="s" id="ptx"></p>
@@ -15569,7 +15584,7 @@ section{margin-top:44px}
 
 <div class="band dark"><div class="in">
 <h2>BEP 시뮬레이터: 27년 손익 미리 보기</h2>
-<p>26년 구조에서 출발해요. 버튼을 드래그하면 아래 결과가 바로 바뀌어요. 비용을 아는 매장(공식 손익 범위)의 매출만 써요.</p>
+<p>26년 구조에서 출발해요. 버튼을 드래그하면 아래 결과가 바로 바뀌어요. 비용을 아는 매장(공식 손익 범위)의 매출만 써요. <span id="sb"></span></p>
 <div class="bar" id="ps"><button data-p="e26">26년 추정 구조</button><button data-p="p26">26년 목표 구조</button><button data-p="a25">25년 실적 구조</button><label class="ck"><input type="checkbox" id="alloc">본사 배부비 <span id="al"></span> 포함</label><label class="ck"><input type="checkbox" id="pfix">충당금을 고정비로 보기</label></div>
 <div class="res" id="res" aria-live="polite"></div>
 <div class="sim"><div id="sls"></div>
@@ -15595,7 +15610,7 @@ section{margin-top:44px}
 const D=JSON.parse(document.getElementById('d').textContent),$=i=>document.getElementById(i),M=1e6,sum=(a,f)=>a.reduce((s,x)=>s+f(x),0);
 const COST=['cogs','prov','fee','promo','coup','logi','ad','shoot','samp','ship','comm','sub','labor','exp'];
 // rev·tcogs=화면 매출·제품원가(ERP 전체 매장), srev·cogs=비용 자료가 있는 매장(공식 손익 범위). 이익·시뮬레이터는 srev·cogs 기준
-const C=D.cost,A25=D.a25.map((d,i)=>({...d,rev:D.r25[i],srev:d.rev,cogs:C?C.sc25[i]:d.cogs,tcogs:C?C.c25[i]:d.cogs})),P26=D.p26.map(d=>({...d,srev:d.rev,tcogs:d.cogs}));
+let bas='in';const C=D.cost,IN=C&&{c25:C.c25,sc25:C.sc25,c26:C.c26,sc26:C.sc26},A25=D.a25.map((d,i)=>({...d,rev:D.r25[i],srev:d.rev,cogs:C?C.sc25[i]:d.cogs,tcogs:C?C.c25[i]:d.cogs})),P26=D.p26.map(d=>({...d,srev:d.rev,tcogs:d.cogs}));
 const E=D.s26.map((s,i)=>{const p=D.p26[i],q=i==11,srev=s.srev*(q?D.space:1),d={...p,rev:s.rev*(q?D.pace:1),srev,cogs:C?C.sc26[i]*(q?D.space:1):srev/s.spr*D.K};d.tcogs=C?C.c26[i]*(q?D.pace:1):d.cogs;for(const k of['fee','promo','logi','sub'])d[k]=p[k]/p.rev*srev;return d});
 const tagOf={a:A25.map((d,i)=>d.rev/D.pr25t[i]),e:E.map((d,i)=>d.rev/D.s26[i].pr)};
 const agg=(L,a,b,t)=>{const o={rev:sum(L.slice(a,b),d=>d.rev),srev:sum(L.slice(a,b),d=>d.srev),tcogs:sum(L.slice(a,b),d=>d.tcogs)};for(const k of COST)o[k]=sum(L.slice(a,b),d=>d[k]);if(t)o.tag=sum(t.slice(a,b),x=>x);return o};
@@ -15614,10 +15629,10 @@ const dl=(r,a,b)=>{ // b 대비 a
 const sh=(r,d)=>r[2]=='r'?'':(r[1](d)/d.rev*100).toFixed(1)+'%',pc=(r,d,n)=>`<td class="pc${n?' now':''}">${sh(r,d)}</td>`,sm=(r,d)=>r[2]=='r'?'':`<small class="pc">${sh(r,d)}</small>`;
 function pl(){
  const rows=ROWS.filter(r=>$('det').checked||r[2]!='c'),A=i=>agg(A25,i,i+1,tagOf.a),N=i=>agg(E,i,i+1,tagOf.e),ya=agg(A25,0,mo,tagOf.a),yn=agg(E,0,mo,tagOf.e),yp=agg(P26,0,mo);
- const nm=r=>`<th scope="row">${r[0]}${EST.has(r[0])?' <span class="e">추정</span>':''}</th>`,dec=mo==12&&D.part?'예상':'';
+ const nm=r=>`<th scope="row">${r[0]}${EST.has(r[0])?' <span class="e">추정</span>':C&&r[0]=='제품매출원가'?` <span class="e">${bas=='in'?'내부':'공식'} 기준</span>`:''}</th>`,dec=mo==12&&D.part?'예상':'';
  let h;
  if(view=='s'){const a=A(mo-1),n=N(mo-1);
-  h=`<table><thead><tr class="g"><th></th><th colspan="5">${mo}월 ${dec}</th><th colspan="8" class="gl">1~${mo}월 누계</th></tr><tr><th>백만원, 부가세 제외</th><th>25년</th><th>비중</th><th>26년</th><th>비중</th><th>전년비</th><th class="gl">25년</th><th>비중</th><th>26년</th><th>비중</th><th>전년비</th><th>26년 목표</th><th>비중</th><th>목표비</th></tr></thead><tbody>`+rows.map(r=>{const v=r[1];return`<tr class="${rc(r)}">${nm(r)}<td>${val(r,v(a))}</td>${pc(r,a)}<td class="now">${val(r,v(n))}</td>${pc(r,n,1)}<td>${dl(r,v(n),v(a))}</td><td class="gl">${val(r,v(ya))}</td>${pc(r,ya)}<td class="now">${val(r,v(yn))}</td>${pc(r,yn,1)}<td>${dl(r,v(yn),v(ya))}</td><td>${val(r,v(yp))}</td>${pc(r,yp)}<td>${dl(r,v(yn),v(yp))}</td></tr>`}).join('')}
+  h=`<table><thead><tr class="g"><th></th><th colspan="5">${mo}월 ${dec}</th><th colspan="8" class="gl">1~${mo}월 누계</th></tr><tr><th>백만원, 부가세 제외</th><th>25년</th><th>비중</th><th>26년</th><th>비중</th><th>전년비</th><th class="gl">25년</th><th>비중</th><th>26년</th><th>비중</th><th>전년비</th><th>26년 목표${C&&bas=='in'?'<br><span class="e">공식 기준</span>':''}</th><th>비중</th><th>목표비</th></tr></thead><tbody>`+rows.map(r=>{const v=r[1];return`<tr class="${rc(r)}">${nm(r)}<td>${val(r,v(a))}</td>${pc(r,a)}<td class="now">${val(r,v(n))}</td>${pc(r,n,1)}<td>${dl(r,v(n),v(a))}</td><td class="gl">${val(r,v(ya))}</td>${pc(r,ya)}<td class="now">${val(r,v(yn))}</td>${pc(r,yn,1)}<td>${dl(r,v(yn),v(ya))}</td><td>${val(r,v(yp))}</td>${pc(r,yp)}<td>${dl(r,v(yn),v(yp))}</td></tr>`}).join('')}
  else h=`<table><thead><tr><th>금액<br>매출 대비 비중<br>전년비</th><th>25년 1~${mo}월</th><th>26년 1~${mo}월</th>${E.map((_,i)=>`<th>${i+1}월${i==11&&D.part?' 예상':''}</th>`).join('')}</tr></thead><tbody>`+rows.map(r=>{const v=r[1];return`<tr class="${rc(r)}">${nm(r)}<td>${val(r,v(ya))}${sm(r,ya)}</td><td class="now">${val(r,v(yn))}${sm(r,yn)}<small>${dl(r,v(yn),v(ya))}</small></td>${E.map((_,i)=>`<td>${val(r,v(N(i)))}${sm(r,N(i))}<small>${dl(r,v(N(i)),v(A(i)))}</small></td>`).join('')}</tr>`}).join('');
  $('pl').innerHTML=h+'</tbody></table>';
  $('ptx').textContent=(mo==12&&D.part?'12월은 '+D.lastDay+'일까지 실매출을 월말까지 늘린 예상치예요. ':'')+'비중은 그 기간 매출을 100%로 놓은 값이에요. '+(D.live?'25·26년 매출과 판가율'+(C?', 제품매출원가':'')+'는 ERP 전체 매장 실적이고, 나머지 비용은 공식 손익 매장 기준이에요. "비용 미확인 매장"은 비용 자료가 없는 제로라운지·하우스·기업몰 등의 매출'+(C?'에서 제품원가를 뺀 금액이고,':'이고,')+' 이익을 0으로 두려고 뺐어요. ':'26년 매출과 판가율은 ERP 실적이에요. ')+'"추정" 항목은 비용 자료가 들어오기 전 임시 계산이에요. 비용은 줄면 파랑, 늘면 빨강이에요.';
@@ -15626,7 +15641,7 @@ function pl(){
  $('hl').textContent=`1~${mo}월 매출은 ${Math.abs(g)<.5?'전년과 비슷하고':`전년보다 ${Math.abs(g).toFixed(0)}% ${g<0?'줄었고':'늘었고'}`}, 직접이익은 ${ok(Math.abs(pn))} ${pn<0?'적자':'흑자'}로 추정돼요`;
  const pr1=yn.rev/yn.tag*100,pr0=ya.rev/ya.tag*100;
  $('hs').innerHTML=C?`판가율은 ${pr0.toFixed(1)}%에서 ${pr1.toFixed(1)}%로, 매출 대비 제품원가는 ${(ya.tcogs/ya.rev*100).toFixed(1)}%에서 ${(yn.tcogs/yn.rev*100).toFixed(1)}%로 바뀌었어요. <span class="e">매출과 제품원가는 ERP 실적이고 나머지 비용은 아직 추정이라, 실제 비용이 들어오면 이익은 달라져요.</span>`:`판가율이 ${pr0.toFixed(1)}%에서 ${pr1.toFixed(1)}%로 ${pr1<pr0?'내려가':'올라가'} 원가 부담이 ${pr1<pr0?'커졌어요':'줄었어요'}. <span class="e">매출은 ERP 실적이고 비용은 아직 추정이라, 실제 비용이 들어오면 이익은 달라져요.</span>`;
- $('kpi').innerHTML=[['누계 매출',ok(yn.rev),`전년비 ${sg(g.toFixed(1))}%`,0],['목표 달성률',(yn.rev/yp.rev*100).toFixed(0)+'%',`목표 ${ok(yp.rev)}${D.live?`. 공식 손익 매장만 보면 ${(yn.srev/yp.rev*100).toFixed(0)}%`:''}`,0],['누계 직접이익(추정)',ok(pn),`전년 ${ok(pa)}, 목표 ${ok(pp)}`,pn],['연말 마감 예상(추정)',ok(prof(agg(E,0,12))),`매출 ${ok(agg(E,0,12).rev)}`,prof(agg(E,0,12))]].map(k=>`<div><span>${k[0]}</span><b class="${k[3]<0?'neg':''}">${k[1]}</b><span>${k[2]}</span></div>`).join('');
+ $('kpi').innerHTML=[['누계 매출',ok(yn.rev),`전년비 ${sg(g.toFixed(1))}%`,0],['목표 달성률',(yn.rev/yp.rev*100).toFixed(0)+'%',`목표 ${ok(yp.rev)}${D.live?`. 공식 손익 매장만 보면 ${(yn.srev/yp.rev*100).toFixed(0)}%`:''}`,0],['누계 직접이익(추정)',ok(pn),`전년 ${ok(pa)}, 목표 ${ok(pp)}${C&&bas=='in'?'(공식 기준)':''}`,pn],['연말 마감 예상(추정)',ok(prof(agg(E,0,12))),`매출 ${ok(agg(E,0,12).rev)}`,prof(agg(E,0,12))]].map(k=>`<div><span>${k[0]}</span><b class="${k[3]<0?'neg':''}">${k[1]}</b><span>${k[2]}</span></div>`).join('');
  bridge(ya,yn,yp)}
 function bridge(ya,n,yp){
  const b=bv=='a'?ya:yp,f=d=>d.fee+d.promo+d.coup,r=(d,x)=>x/d.srev,ot=d=>d.comm+d.sub+d.samp+d.ship;
@@ -15646,8 +15661,17 @@ function bars(id,a,b,n1,n2){const s=$(id),W=s.clientWidth,H=+s.getAttribute('hei
 const FX=d=>d.shoot+d.samp+d.ship+d.comm+d.labor+d.exp,OWNF=D.ownFee,sc=o=>({...o,rev:o.srev}),ea=sc(agg(E,0,12)),aa=sc(agg(A25,0,12)),pa=sc(agg(P26,0,12)),aTag=sum(D.a25.map((d,i)=>d.rev/D.pr25[i]),x=>x);
 const ownRev=E.map((d,i)=>d.srev*D.s26[i].own),oS=sum(ownRev,x=>x)/ea.rev,oP=sum(ownRev,x=>x)/sum(ownRev.map((x,i)=>x/D.s26[i].ownpr),x=>x);
 const mk=(d,own,prO,K)=>{const cr=d.cogs/d.rev;return{K,rev:d.rev,prO,prE:(1-own)*K/(cr-own*K/prO),own,ext:((d.fee+d.promo+d.coup)/d.rev-own*OWNF)/(1-own),ad:d.ad/d.rev/own,logi:d.logi/d.rev,prov:d.prov/d.rev,sub:d.sub/d.rev,fix:FX(d)}};
-const K26=C?ea.cogs/sum(E.map((d,i)=>d.srev/D.s26[i].spr),x=>x):D.K,P={e26:mk(ea,oS,oP,K26),a25:mk(aa,D.own25.share,D.own25.pr,C?aa.cogs/aTag:D.K)};
-{const k=pa.rev?D.K/(pa.cogs/pa.rev):0,q=D.own25.pr/(aa.rev/aTag);P.p26=mk(pa,oS,k*q,D.K)}
+const P={},eTag=sum(E.map((d,i)=>d.srev/D.s26[i].spr),x=>x);
+function presets(){const k=pa.rev?D.K/(pa.cogs/pa.rev):0,q=D.own25.pr/(aa.rev/aTag);P.e26=mk(ea,oS,oP,C?ea.cogs/eTag:D.K);P.a25=mk(aa,D.own25.share,D.own25.pr,C?aa.cogs/aTag:D.K);P.p26=mk(pa,oS,k*q,D.K)}
+presets();
+// 제품원가 기준 전환: 25·26년 제품원가만 바꾸고 손익표와 시뮬레이터를 다시 계산한다(26년 목표는 그대로)
+function basis(k){bas=k;Object.assign(C,k=='off'?C.off:IN);
+ A25.forEach((d,i)=>{d.cogs=C.sc25[i];d.tcogs=C.c25[i]});E.forEach((d,i)=>{const q=i==11;d.cogs=C.sc26[i]*(q?D.space:1);d.tcogs=C.c26[i]*(q?D.pace:1)});
+ aa.cogs=sum(A25,d=>d.cogs);ea.cogs=sum(E,d=>d.cogs);presets();blab();pl();bars('mc',A25.map(prof),E.map(prof),'25년','26년');
+ if(dirty){st={...st,K:P[cur].K};sim()}else load(cur)}
+function blab(){if(!C)return;const n=bas=='in';$('bbar').hidden=false;for(const b of $('bb').children)b.setAttribute('aria-pressed',b.dataset.b==bas);
+ $('bs').textContent=n?'내부 관리 기준':'공식 기준';$('sb').textContent=`제품원가는 ${n?'내부 관리':'공식'} 기준이에요. 위쪽 전환 버튼을 따라가요.`;
+ $('bt').textContent=n?'1년차 60%, 2년차 30%, 3년차 이상 0%만 원가로 반영해요. 26년 목표는 공식 손익계획 숫자라 원가 기준이 달라서, 목표보다 좋아 보일 수 있어요.':'1년차 90%, 2년차 60%, 3년차 이상 0%를 원가로 반영해요. ERP 원가로 다시 계산한 값이라 공식 손익 파일의 숫자와 똑같지는 않아요.'}
 const PN={e26:'26년 추정',p26:'26년 목표',a25:'25년 실적'};
 const opt=()=>({alloc:$('alloc').checked,pfix:$('pfix').checked});
 function calc(s,o=opt()){const K=s.K||D.K,v=s.own*K/s.prO+(1-s.own)*K/s.prE+s.own*OWNF+(1-s.own)*s.ext+s.own*s.ad+s.logi+s.sub+(o.pfix?0:s.prov),fix=s.fix+(o.alloc?D.alloc:0)+(o.pfix?s.prov*(s.pb||s.rev):0),cm=1-v,p=cm*s.rev-fix;return{cm,fix,p,bep:cm>0?fix/cm:Infinity,v}}
@@ -15678,17 +15702,17 @@ function bep(c){const s=$('bc'),W=s.clientWidth,H=290,L=40,mr=SL[0][3],mxX=Math.
  h+=`<line x1="${L}" x2="${W}" y1="${Y(F)}" y2="${Y(F)}" stroke="var(--ink)" stroke-width="2"/><text x="${L+8}" y="${Y(F)-8}" style="fill:var(--ink);font-weight:700">고정비 ${F.toFixed(1)}억</text><line x1="${X(0)}" y1="${Y(0)}" x2="${X(mxX)}" y2="${Y(c.cm*mxX)}" stroke="var(--upf)" stroke-width="2.5"/><line x1="${X(r)}" x2="${X(r)}" y1="${Y(y)}" y2="${Y(F)}" stroke="var(${y<F?'--downf':'--upf'})" stroke-width="6"/><circle cx="${X(r)}" cy="${Y(y)}" r="6" fill="var(--ink)" stroke="var(--soft)" stroke-width="2"/><text x="${X(r)}" y="${Y(Math.min(y,F))+22}" text-anchor="middle" style="fill:var(--ink);font-weight:700">27년 ${r.toFixed(0)}억</text>`;
  if(isFinite(c.bep)&&c.bep/1e8<=mxX){const b=c.bep/1e8,e=X(b)>W-60;h+=`<circle cx="${X(b)}" cy="${Y(F)}" r="6" fill="var(--upf)" stroke="var(--soft)" stroke-width="2"/><text x="${X(b)}" y="${Y(F)-14}" text-anchor="${e?'end':'middle'}" style="fill:var(--up);font-weight:800">BEP ${b.toFixed(1)}억</text>`}
  s.innerHTML=h;s.onpointermove=e=>{const v=(e.clientX-s.getBoundingClientRect().left-L)/(W-L-8)*mxX;v>=0&&v<=mxX?tt(e,`매출 ${v.toFixed(0)}억\n공헌이익 ${(v*c.cm).toFixed(1)}억\n직접이익 ${(v*c.cm-F).toFixed(1)}억`):0};s.onpointerleave=()=>tip.style.display='none'}
-function scen(c){const R=[...Object.entries(PN).map(([k,n])=>[n+' 구조',calc(P[k]),P[k].rev]),...saved.map((s,i)=>['저장 '+(i+1),calc(s),s.rev]),['지금 조합',c,st.rev]];
+function scen(c){const R=[...Object.entries(PN).map(([k,n])=>[n+' 구조',calc(P[k]),P[k].rev]),...saved.map((s,i)=>['저장 '+(i+1)+(s.b=='off'?' (공식)':s.b=='in'?' (내부)':''),calc(s),s.rev]),['지금 조합',c,st.rev]];
  $('sc').innerHTML='<thead><tr><th>시나리오</th><th>매출</th><th>공헌이익률</th><th>BEP</th><th>직접이익</th></tr></thead><tbody>'+R.map((r,i)=>`<tr class="${i==R.length-1?'t':''}"><th scope="row">${r[0]}</th><td>${ok(r[2])}</td><td>${(r[1].cm*100).toFixed(1)}%</td><td>${isFinite(r[1].bep)?ok(r[1].bep):'불가'}</td><td class="${cls(r[1].p)}">${ok(r[1].p)}</td></tr>`).join('')+'</tbody>'}
 let dirty=false,drag=false;const load=k=>{cur=k;st={...P[k],pb:P[k].rev};dirty=false;sim()};
 for(const[k,,,,,u]of SL)$('r-'+k).addEventListener('input',e=>{drag=true;st[k]=+e.target.value*u;dirty=true;sim();drag=false});
 $('ps').addEventListener('click',e=>e.target.dataset.p&&load(e.target.dataset.p));
 for(const i of['alloc','pfix'])$(i).addEventListener('change',()=>sim());$('goal').addEventListener('input',()=>goal(calc(st)));
 const LS='pnl-sim-v1',store=()=>{try{localStorage.setItem(LS,JSON.stringify(saved))}catch{}};try{const q=JSON.parse(localStorage.getItem(LS));if(Array.isArray(q))saved=q.slice(-3)}catch{}
-$('sv').onclick=()=>{saved=[...saved,{...st}].slice(-3);store();scen(calc(st))};$('cl').onclick=()=>{saved=[];store();scen(calc(st))};
+$('sv').onclick=()=>{saved=[...saved,{...st,b:C?bas:''}].slice(-3);store();scen(calc(st))};$('cl').onclick=()=>{saved=[];store();scen(calc(st))};
 $('mon').innerHTML=E.map((_,i)=>`<button data-m="${i+1}">${i+1}월</button>`).join('');
 $('mon').onclick=e=>{if(e.target.dataset.m){mo=+e.target.dataset.m;pl()}};$('vw').onclick=e=>{if(e.target.dataset.v){view=e.target.dataset.v;pl()}};$('bv').onclick=e=>{if(e.target.dataset.v){bv=e.target.dataset.v;pl()}};$('det').onchange=pl;
-for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). 나머지는 공식 손익 파일의 값이거나 추정이에요.${C?`<br>제품매출원가에는 회계 기준대로 신상 100%, 1년차 60%, 2년차 30%, 3년차 이상 0%만 반영했어요.${C.noage25+C.noage26>.0005?` 연차를 몰라 100% 반영한 비중은 25년 ${(C.noage25*100).toFixed(1)}%, 26년 ${(C.noage26*100).toFixed(1)}%예요.`:''}${C.src25[0]>.9995&&C.src26[0]>.9995?'':`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';
+for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);blab();$('bb').onclick=e=>{const b=e.target.dataset.b;if(b&&b!=bas)basis(b)};$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). 나머지는 공식 손익 파일의 값이거나 추정이에요.${C?`${C.noage25+C.noage26>.0005?` 연차를 몰라 100% 반영한 비중은 25년 ${(C.noage25*100).toFixed(1)}%, 26년 ${(C.noage26*100).toFixed(1)}%예요.`:''}${C.src25[0]>.9995&&C.src26[0]>.9995?'':`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';
 pl();load('e26');
 let lw=0;const ro=new ResizeObserver(()=>{const w=$('mc').clientWidth;if(w==lw)return;lw=w;bars('mc',A25.map(prof),E.map(prof),'25년','26년');sim()});ro.observe($('mc'));
 }
