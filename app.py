@@ -477,6 +477,22 @@ def _existing_columns(conn, eng):
 #   (복제 0회) 사본이 안 생긴다. 단, 돌려받은 df를 제자리에서 고치면 전원에게 반영되므로
 #   render_* 함수들은 반드시 d = df.copy() 로 자기 사본을 만들어 쓸 것(현재 전부 그렇게 돼 있음
 #   — AST로 df 제자리 대입 없음 확인). load_db.clear()·ttl 동작은 cache_data와 동일.
+def _fix_return_cost(df):
+    """반품 줄의 원가를 '빼는 값(음수)'으로 맞춘다. load_db가 만드는 새 df를 제자리에서 고친다.
+
+    ⚠️ 원가 규칙(261224, 중태님 확인) — 원가를 쓰는 기능을 만들거나 고칠 때 꼭 지킬 것
+      · ERP 원본의 반품 줄은 판매수량·매출은 음수인데 원가(VAT+)는 양수로 들어온다.
+        그대로 더하면 반품 원가를 빼야 할 자리에 한 번 더 더하게 되어 원가가 부풀고 이익이 줄어 보인다.
+      · 그래서 매출을 불러오는 이 한 곳에서 바로잡는다. load_db()의 원가(VAT+)는 그냥 합산하면 된다.
+        메뉴에서 부호를 다시 뒤집지 말 것. DB를 직접 조회해 원가를 쓸 때는 같은 규칙을 적용할 것.
+      · DB에 저장된 원본 값은 바꾸지 않는다."""
+    if "원가(VAT+)" not in df.columns:
+        return
+    m = (df["_수량"] < 0) & (df["원가(VAT+)"] > 0)
+    if m.any():
+        df.loc[m, "원가(VAT+)"] = -df.loc[m, "원가(VAT+)"]
+
+
 @st.cache_resource(ttl=21600)
 def load_db():
     """필요한 컬럼만 청크 단위로 읽어 category/downcast로 적재 (대용량 메모리 최적화)."""
@@ -524,6 +540,7 @@ def load_db():
     df["_매출액"] = df[rev] if rev else 0.0
     df["_최초가매출"] = df["최초판매금액"] if "최초판매금액" in df.columns else 0.0
     df["_수량"] = df[QTY_COL] if QTY_COL in df.columns else 0.0
+    _fix_return_cost(df)
     df["_채널"] = df["매장명"] if "매장명" in df.columns else df.get("매장코드", "기타")
     if "판매일자" in df.columns:
         df["_판매일"] = pd.to_datetime(df["판매일자"], errors="coerce")
@@ -13268,6 +13285,7 @@ def render_ad_sim():
 # 목적: 같은 상품(브랜드·아이템·연차·시즌·품번 조건)을 어느 채널에서 팔 때 실제로 더 많이 남는지 비교.
 #  · 채널 3개: 온라인통합몰(SD065) / 네이버 토탈(SD165+SD174) / 외부몰 토탈(그 외 전체 매장)
 #  · 채널별 평균 유통수수료율을 화면에서 입력(기본 17% / 25% / 30%)
+#  · 반품 줄의 원가는 load_db에서 이미 음수로 바로잡혀 있음(_fix_return_cost) → 그냥 합산할 것
 #  · 매출이익 = 실판매금액 − 원가(VAT+) · 유통수수료 = 실판매금액 × 수수료율
 #    순이익 = 매출이익 − 유통수수료 · 순이익률 = 순이익 ÷ 실판매금액 · 판가율 = 실판매금액 ÷ 최초가 매출
 #  · 금액은 전부 원 단위 VAT+(로우데이터 그대로).
@@ -13318,7 +13336,7 @@ def cvx_unit_cost(df):
     """품번별 단위 원가(VAT+) = 원가 있는 판매줄(판매수량>0)의 원가 합 ÷ 판매수량 합. 원가 결측 보완용."""
     if df is None or df.empty or "원가(VAT+)" not in df.columns or "품번" not in df.columns:
         return pd.Series(dtype="float64")
-    c = pd.to_numeric(df["원가(VAT+)"], errors="coerce")
+    c = pd.to_numeric(df["원가(VAT+)"], errors="coerce")   # 반품 줄은 음수(_fix_return_cost) — 아래에서 판매줄만 씀
     q = pd.to_numeric(df["_수량"], errors="coerce")
     ok = c.notna() & (q > 0)
     if not ok.any():
@@ -15298,9 +15316,6 @@ def _pnl_fill_cost(df, ok, t):
     if not {"원가(VAT+)", "품번", "_수량"} <= set(df.columns):
         return False
     c = df.loc[ok, "원가(VAT+)"].to_numpy(dtype="float64") / 1.1
-    # 반품(수량 음수) 줄의 원가가 양수로 들어 있으면 빼야 할 원가가 더해지므로 부호를 맞춘다
-    t["flip"] = (df.loc[ok, "_수량"].to_numpy(dtype="float64") < 0) & (c > 0)
-    c = np.where(t["flip"], -c, c)
     how = np.where(np.isfinite(c) & (c != 0), 0, 2)
     unit = cvx_unit_cost(df)
     unit = unit[unit > 0]
@@ -15376,9 +15391,8 @@ def _pnl_live(df, data):
         # 화면의 '내부 관리 / 공식' 전환용: 공식 손익 기준 반영률로 계산한 같은 값
         out["cost"]["off"] = {"c25": cost_by_month(t25, "cost_off"), "sc25": cost_by_month(t25[~t25["off"]], "cost_off"),
                               "c26": cost_by_month(t26, "cost_off"), "sc26": cost_by_month(t26[~t26["off"]], "cost_off")}
-        # 팀장 확인용: 연차별 원가(전체 매장, 데이터가 있는 날까지)와 반품 줄 원가 부호를 바로잡은 금액
+        # 팀장 확인용: 연차별 원가(전체 매장, 데이터가 있는 날까지)
         out["age"] = {y: x.groupby("age")[["rev", "tag", "raw", "cost"]].sum() for y, x in (("25", t25), ("26", t26))}
-        out["flip"] = {y: float(x.loc[x["flip"], "raw"].sum() * -2) for y, x in (("25", t25), ("26", t26))}
         c = t25[~t25["off"]]
         w = c["tag"].abs()
         out["cost"]["has25"] = (w.where(c["how"] == 0, 0.0).groupby(c["m"]).sum() / w.groupby(c["m"]).sum()
@@ -15458,11 +15472,7 @@ def _pnl_cost_check(data, live):
                 "정가 대비 원가": [f"{a / b * 100:.1f}%" if b else "–" for a, b in zip(g["raw"], g["tag"])],
                 "반영률": [f"{_PNL_AGE_RATE.get(k, 1.0) * 100:.0f}%" for k in g.index],
                 "반영한 원가": (g["cost"] / 1e6).round().to_numpy()}), hide_index=True, use_container_width=True)
-        if any(live["flip"].values()):
-            st.caption("반품 거래의 원가가 더해져 있어 빼는 것으로 바로잡았어요. 바로잡기 전보다 줄어든 ERP 원가(반영률 적용 전): "
-                       + ", ".join(f"{y}년 {v / 1e6:,.0f}백만원" for y, v in live["flip"].items()))
-        else:
-            st.caption("반품 거래의 원가는 ERP에서 이미 빼는 값(음수)으로 들어 있어요.")
+        st.caption("반품 거래의 원가는 매출을 불러올 때 빼는 값으로 바로잡아서 계산해요.")
 
 
 def _pnl_upload(cur):
