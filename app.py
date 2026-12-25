@@ -1269,7 +1269,13 @@ MENU_ADSIM = "🧮 자사몰 광고비 시뮬레이션"   # 항목39(261011) 신
 MENU_OVX = "⚖️ 자사몰 VS 외부몰 판매"   # 항목66(261217) 신설 — 궁금한 것 5번째(채널별 수수료 반영 순이익 비교)
 MENU_WORK = "🗂️ 업무·프로젝트"   # 261223 신설 — 팀 워크웨어(내 업무·프로젝트). 매출 DB와 무관
 MENU_PNL = "💹 손익·BEP 시뮬레이터"   # 261223 신설 — 손익계산서 + BEP 예측. 매출은 매출 DB에서 바로 읽음(261223)
-MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
+# 항목80(261225): 손익·광고 새 화면 목업 4개 — 화면 확인용(계산 기능 없음). 정식 화면이 나오면 이 줄들과 render_mock을 지운다
+MENU_MK_PNL = "🧾 매장별 손익 (목업)"
+MENU_MK_EFF = "🎯 광고 효율 (목업)"
+MENU_MK_BUD = "📣 광고 예산·소진 (목업)"
+MENU_MK_UP = "📥 월 자료 등록 (목업)"
+MOCK_MENUS = {MENU_MK_PNL: "pnl", MENU_MK_EFF: "eff", MENU_MK_BUD: "bud", MENU_MK_UP: "up"}   # 메뉴 → 목업 파일의 화면 이름
+MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, *MOCK_MENUS, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
          MENU_INV, MENU_TRND, MENU_RTN, MENU_SET, MENU_PRICE, MENU_ADSIM, MENU_OVX]
 
 # 사이드바 메뉴 3개 카테고리 구분 (2026-08-20, 중태님 확정 이미지 기준)
@@ -1277,7 +1283,7 @@ MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_B
 #   그룹별 radio 1개씩 두고, 선택은 세션 "nav_menu" 한 곳에만 보관(디스패치 로직은 기존 그대로).
 MENU_GROUPS = [
     (None,        [MENU_DASH]),
-    ("개발중",     [MENU_WORK, MENU_PNL]),
+    ("개발중",     [MENU_WORK, MENU_PNL, *MOCK_MENUS]),
     ("Analysis",  [MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY]),
     ("노가다 금지", [MENU_INV, MENU_PRICE]),
     ("궁금한 것",  [MENU_TRND, MENU_RTN, MENU_SET, MENU_ADSIM, MENU_OVX]),
@@ -16432,6 +16438,73 @@ let lw=0;const ro=new ResizeObserver(()=>{const w=$('mc').clientWidth;if(w==lw)r
 """
 
 
+# ==============================================================================
+# 🧪 손익·광고 목업 — 항목80(261225, 중태님): '개발중' 폴더에서 새 화면 4개를 미리 보기
+#   · 저장소가 공개 상태라 목업의 매출·광고비 숫자를 코드에 적지 않는다. 팀장이 올린 목업 파일(JSON)을
+#     손익 메뉴와 같은 pnl_snapshot 테이블("mock" 줄)에 저장하고 거기서만 읽는다.
+#   · 목업을 고칠 때는 파일만 다시 올리면 된다(app.py 수정 불필요).
+#   · 올린 HTML은 sandbox iframe 안에서만 실행 — ERP 화면과 로그인 정보에 접근할 수 없다.
+# ==============================================================================
+def _mock_clean(raw):
+    """목업 파일 검사 → 필요한 값만. 형식이 다르면 ValueError."""
+    try:
+        if raw["kind"] != "erp-mock":
+            raise ValueError("목업 파일이 아님")
+        out = {"date": str(raw["date"])[:10], "screens": {}}
+        for k in MOCK_MENUS.values():
+            sc = raw["screens"][k]
+            if not isinstance(sc["html"], str) or not sc["html"].strip():
+                raise ValueError("빈 화면이 있음")
+            out["screens"][k] = {"h": min(max(int(sc["h"]), 300), 4000), "html": sc["html"]}
+    except (KeyError, TypeError, AttributeError) as ex:
+        raise ValueError("빠진 항목이 있음") from ex
+    return out
+
+
+def _mock_upload(cur):
+    """팀장 전용: 목업 파일 올리기(4개 화면이 한 파일). 저장하면 새 내용으로 바로 바뀐다."""
+    import json
+    with st.expander("⚙️ 목업 파일 올리기 (팀장 전용)", expanded=cur is None):
+        if cur:
+            st.caption(f"지금 목업: {cur['updated_at']} · {cur['who']} 올림")
+        up = st.file_uploader("목업 파일 (JSON) — 한 번 올리면 목업 4개 화면에 모두 적용돼요", type=["json"], key="mock_up")
+        if up is not None and st.button("이 파일로 바꾸기", type="primary", key="mock_save"):
+            try:
+                if up.size > 1_000_000:
+                    raise ValueError("파일이 너무 큼")
+                _pnl_put("mock", json.dumps(_mock_clean(json.loads(up.getvalue().decode("utf-8-sig"))),
+                                            ensure_ascii=False))
+            except ValueError as ex:
+                st.error(f"목업 파일이 맞는지 확인해 주세요. ({ex})")
+            else:
+                cur = _pnl_get("mock")
+                st.success("목업을 저장했어요.")
+    return cur
+
+
+def render_mock(menu):
+    """🧪 손익·광고 목업 화면 1개."""
+    import json
+    from html import escape
+    try:
+        _pnl_ensure_table()
+        cur = _pnl_get("mock")
+        lead = _pnl_is_lead(_pnl_get("data"))
+        if lead:
+            cur = _mock_upload(cur)
+    except Exception as ex:
+        st.error("목업 화면을 불러오지 못했어요. 새로고침해도 같으면 아래 내용을 관리자에게 전달해 주세요.")
+        st.caption(type(ex).__name__)
+        return
+    if cur is None:
+        st.info("목업 파일을 올리면 화면이 나타나요." if lead else "아직 준비 중인 메뉴예요. 곧 여기에서 볼 수 있어요.")
+        return
+    sc = json.loads(cur["v"])["screens"][MOCK_MENUS[menu]]
+    components.html('<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style>'
+                    f'<iframe sandbox="allow-scripts" title="{escape(menu)}" srcdoc="{escape(sc["html"], quote=True)}"></iframe>',
+                    height=sc["h"], scrolling=False)
+
+
 def main():
     _pt = {"t0": time.perf_counter()}   # 261220 속도진단: 구간별 시각 기록
     st.set_page_config(page_title="온라인팀 미니 ERP", page_icon="📊", layout="wide")
@@ -16651,6 +16724,9 @@ def main():
         return
     if menu == MENU_PNL:    # 261223: 비용·목표는 손익 스냅샷, 매출은 안에서 load_db()로 읽음
         render_pnl_sim()
+        return
+    if menu in MOCK_MENUS:  # 항목80(261225): 손익·광고 목업(매출 DB와 무관)
+        render_mock(menu)
         return
 
     _pt["pre"] = time.perf_counter()
