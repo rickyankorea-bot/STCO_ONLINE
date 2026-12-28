@@ -5443,6 +5443,9 @@ def _wk_fmt(block, sub, v):
         return f"{v/1e6:,.1f}"   # 룰1: 백만원 · 소수1자리
     if "판가율" in sub:
         return f"{v*100:.1f}%"
+    if sub == "증감액":          # 항목84: 백만원 · 소수1자리 · 부호 표시(반올림해 0이면 부호 없이 0.0)
+        t = f"{v/1e6:+,.1f}"
+        return "0.0" if t in ("+0.0", "-0.0") else t
     if sub == "증감율":
         return f"{v*100:+.1f}%"
     if sub == "비중":
@@ -6224,6 +6227,9 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
     ycols = [(YTD, f"{sy}실판가"), (YTD, f"{sc}실판가"), (YTD, "증감율"), (YTD, "비중"),
              (YTD, "사업계획"), (YTD, "진도율"),
              (YTD, f"{sy}판가율"), (YTD, f"{sc}판가율"), (YTD, "편차")]
+    if big_title:   # 항목84(261228, 중태님): 드릴다운1 매장별 — 26실판가와 증감율 사이에 '증감액'(올해−전년)
+        mcols.insert(2, (MON, "증감액"))
+        ycols.insert(2, (YTD, "증감액"))
     # 항목26(260828): 표시 기간 필터 — 한 블록만 고르면 그 블록 컬럼만 남긴다
     use_m = period != YTD
     use_y = period != WK_MON   # period 값은 화면 라벨(mon_label)과 무관하게 내부 상수 기준 (항목29)
@@ -6237,6 +6243,8 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
             return metrics["py실판가"] if s.startswith(sy) else metrics["cy실판가"]
         if "판가율" in s:
             return metrics["py판가율"] if s.startswith(sy) else metrics["cy판가율"]
+        if s == "증감액":   # 항목84
+            return metrics["cy실판가"] - metrics["py실판가"]
         return metrics.get(s)
 
     idx, data = [], []
@@ -6250,7 +6258,7 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
         disp[col] = [_wk_fmt(col[0], col[1], v) for v in D[col]]
 
     def _color(col):
-        if col[1] not in ("증감율", "편차"):
+        if col[1] not in ("증감액", "증감율", "편차"):
             return ["" for _ in D[col]]
         return ["color:#c62828;font-weight:600" if (pd.notnull(v) and v < 0)
                 else ("color:#1f8a4c;font-weight:600" if (pd.notnull(v) and v > 0) else "") for v in D[col]]
@@ -6270,7 +6278,7 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
         st.markdown(_WK_PN_CSS + _wk_pn_hide_css(click_ns, 2 * _nrow), unsafe_allow_html=True)
     sty = sdisp.style
     for col in D.columns:
-        if col[1] in ("증감율", "편차"):
+        if col[1] in ("증감액", "증감율", "편차"):
             sty = sty.apply(lambda s, c=col: _color(c), subset=pd.IndexSlice[:, [col]])
     sty = sty.set_properties(**{"text-align": "right"})
     if use_m and use_y:   # 룰12: 당월/누계 경계선 — 두 블록이 다 보일 때만 (항목26)
