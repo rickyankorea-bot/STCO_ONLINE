@@ -1280,13 +1280,14 @@ MENU_ADSIM = "🧮 자사몰 광고비 시뮬레이션"   # 항목39(261011) 신
 MENU_OVX = "⚖️ 자사몰 VS 외부몰 판매"   # 항목66(261217) 신설 — 궁금한 것 5번째(채널별 수수료 반영 순이익 비교)
 MENU_WORK = "🗂️ 업무·프로젝트"   # 261223 신설 — 팀 워크웨어(내 업무·프로젝트). 매출 DB와 무관
 MENU_PNL = "💹 손익·BEP 시뮬레이터"   # 261223 신설 — 손익계산서 + BEP 예측. 매출은 매출 DB에서 바로 읽음(261223)
+MENU_MON = "📥 월 자료 등록"   # 261228 신설 — 비용 로우데이터를 엑셀로 올리면 손익·BEP 화면의 추정값 대신 쓰인다
 # 항목80(261225): 손익·광고 새 화면 목업 4개 — 화면 확인용(계산 기능 없음). 정식 화면이 나오면 이 줄들과 render_mock을 지운다
 MENU_MK_PNL = "🧾 매장별 손익 (목업)"
 MENU_MK_EFF = "🎯 광고 효율 (목업)"
 MENU_MK_BUD = "📣 광고 예산·소진 (목업)"
 MENU_MK_UP = "📥 월 자료 등록 (목업)"
 MOCK_MENUS = {MENU_MK_PNL: "pnl", MENU_MK_EFF: "eff", MENU_MK_BUD: "bud", MENU_MK_UP: "up"}   # 메뉴 → 목업 파일의 화면 이름
-MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, *MOCK_MENUS, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
+MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_MON, *MOCK_MENUS, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
          MENU_INV, MENU_TRND, MENU_RTN, MENU_SET, MENU_PRICE, MENU_ADSIM, MENU_OVX]
 
 # 사이드바 메뉴 3개 카테고리 구분 (2026-08-20, 중태님 확정 이미지 기준)
@@ -1294,7 +1295,7 @@ MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, *MOCK_MENUS, MENU_WEEK, MENU_FLAG, MENU
 #   그룹별 radio 1개씩 두고, 선택은 세션 "nav_menu" 한 곳에만 보관(디스패치 로직은 기존 그대로).
 MENU_GROUPS = [
     (None,        [MENU_DASH]),
-    ("개발중",     [MENU_WORK, MENU_PNL, *MOCK_MENUS]),
+    ("개발중",     [MENU_WORK, MENU_PNL, MENU_MON, *MOCK_MENUS]),
     ("Analysis",  [MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY]),
     ("노가다 금지", [MENU_INV, MENU_PRICE]),
     ("궁금한 것",  [MENU_TRND, MENU_RTN, MENU_SET, MENU_ADSIM, MENU_OVX]),
@@ -17130,7 +17131,7 @@ post('streamlit:componentReady', { apiVersion: 1 });
 #   · 저장소가 공개 상태라 손익 숫자는 코드에 적지 않는다. 관리자가 화면에서 올린 데이터 파일(JSON)을
 #     pnl_snapshot 테이블에 저장해 두고 거기서만 읽는다. 여기에 금액·비율을 직접 쓰지 말 것.
 #   · 열람 = 로그인한 팀원 전원, 인건비는 총액 한 줄만 (중태님 확정 2026-12-23)
-#     데이터 올리기와 인건비 세부 자료 = 팀장만. 세부 자료를 넣게 되면 _pnl_is_lead()를 통과한 경우에만
+#     손익 데이터(JSON) 올리기 = 팀장만, 비용 월 자료 = 팀장과 항목별 담당자(261228). 인건비 세부 자료 = 팀장만. 세부 자료를 넣게 되면 _pnl_is_lead()를 통과한 경우에만
 #     DB에서 읽고, 팀원 화면(_PNL_HTML)으로는 총액만 내려보낼 것.
 #   · 매출·판가율은 매출 DB(load_db)에서 매장 제외 없이 전부 바로 읽는다(중태님 확정 2026-12-23).
 #     다만 공식 손익에는 제로라운지·하우스·기업몰 등 일부 매장이 빠져 있고 그 매장의 비용 자료가 없다.
@@ -17141,6 +17142,8 @@ post('streamlit:componentReady', { apiVersion: 1 });
 #     (1~4년차는 중태님 확정 2026-12-24. 5년차 이상 0%와 연차 모름 100%는 확인 전 가정)
 #     공식 손익(회사 외부 자료)은 다른 기준이다: 1년차 90% / 2년차 60% / 3년차 이상 0% (중태님 확인 2026-12-24)
 #     → 화면에서 '내부 관리 / 공식'을 전환해 본다(기본 내부 관리). 26년 목표는 공식 손익계획 숫자라 전환해도 그대로다.
+#   · 비용은 '월 자료 등록' 메뉴에서 올린 달이면 그 값을, 아니면 추정값을 쓴다(261228 중태님). 25년과 26년 목표는 공식 파일 그대로.
+#     유통코스트를 올린 매장은 비용을 아는 매장이므로 그 달부터 "비용 미확인 매장"에서 빠진다.
 # ==============================================================================
 _PNL_KEYS = ("rev", "cogs", "prov", "fee", "promo", "coup", "logi", "ad", "shoot", "samp", "ship",
              "comm", "sub", "labor", "exp")
@@ -17274,8 +17277,8 @@ def _pnl_fill_cost(df, ok, t):
     return True
 
 
-def _pnl_live(df, data):
-    """매출 DB → 25·26년 월별 매출(부가세 제외)·판가율. 데이터가 없으면 None. df는 공유 객체라 고치지 않는다."""
+def _pnl_live(df, data, act=None):
+    """act = 올린 월 자료(_mon_act). 매출 DB → 25·26년 월별 매출(부가세 제외)·판가율. 데이터가 없으면 None. df는 공유 객체라 고치지 않는다."""
     need = {"_판매일", "실판매금액", "최초판매금액", "매장코드"}
     if df is None or df.empty or not need <= set(df.columns):
         return None
@@ -17289,6 +17292,11 @@ def _pnl_live(df, data):
     code = df.loc[ok, "매장코드"].astype(str).str.strip().str.upper().reset_index(drop=True)
     t["off"] = (code.isin(_PNL_OFF_CODES) | (code.str.startswith("OD") & ~code.isin(_PNL_OFF_KEEP))).to_numpy()
     t["own"] = (code == _PNL_OWN).to_numpy()
+    uc = (act or {}).get("uc", {})
+    t["cov"] = False   # 유통코스트를 올린 매장의 거래(26년)
+    for m, stores in uc.items():
+        t.loc[((t["y"] == 2026) & (t["m"] == m)).to_numpy() & code.isin(list(stores)).to_numpy(), "cov"] = True
+    t.loc[t["cov"], "off"] = False
     cost = _pnl_fill_cost(df, ok, t)
 
     def by_month(x):
@@ -17317,6 +17325,8 @@ def _pnl_live(df, data):
            "lastDay": int(last.day), "lastDate": last.strftime("%Y-%m-%d"), "part": part,
            "pace": r25[lm - 1] / ly_all if part else 1.0,
            "space": data["a25"][lm - 1]["rev"] / ly_off if part else 1.0}
+    if act:
+        out["act"] = _pnl_act_months(act, t26[~t26["off"]], data)
     if cost:
         def cost_by_month(x, col="cost"):
             return x.groupby("m")[col].sum().reindex(range(1, 13), fill_value=0.0).tolist()
@@ -17338,6 +17348,53 @@ def _pnl_live(df, data):
     return out
 
 
+def _pnl_act_months(act, x, data):
+    """올린 월 자료를 화면용 12칸 목록으로. x = 26년 거래 중 비용을 아는 매장(공식 손익 매장 + 유통코스트를 올린 매장).
+    유통코스트에 없는 매장은 자사몰이면 ownFee(4%), 그 밖이면 그 달 올린 외부몰의 평균 수수료율로 채운다(est = 매출 대비 비율)."""
+    base = sum(p["fee"] for p in data["p26"]) / sum(p["rev"] for p in data["p26"])
+    res = []
+    for m in range(1, 13):
+        d = dict(act["co"].get(m, {}))
+        if m in act["ad"]:
+            a = act["ad"][m]
+            d.update(ad=a["own"] + a["ext"], adx=a["ext"], bud=a["bud"])
+        if m in act["uc"]:
+            st_ = act["uc"][m]
+            ext = [v for c, v in st_.items() if c != _PNL_OWN]
+            sales = sum(v["set"] for v in ext)
+            rate = sum(v["fee"] for v in ext) / sales if sales > 0 else base
+            g = x[x["m"] == m]
+            tot, rest = float(g["rev"].sum()), g[~g["cov"]]
+            own = float(rest.loc[rest["own"], "rev"].sum())
+            d.update(fee=sum(v["fee"] for v in st_.values()), coup=sum(v["coup"] for v in st_.values()),
+                     est=(own * data["ownFee"] + (float(rest["rev"].sum()) - own) * rate) / tot if tot > 0 else 0.0)
+        res.append(d)
+    return res
+
+
+def _pnl_act_notes(live):
+    """올린 월 자료를 어떻게 썼는지, 무엇을 가정했는지."""
+    a = live.get("act")
+    if not a or not any(a):
+        return []
+    out = ["비용은 '월 자료 등록' 메뉴에서 올린 달이면 올린 값을, 아직 안 올린 달이면 추정값을 써요. 부가세 포함 금액은 1.1로 나눴어요."]
+    if any("fee" in d for d in a):
+        out += ["유통판매수수료는 올린 판매수수료와 기타정산비용이에요. 정산 자료가 없는 자사몰은 매출의 4%, 그 밖의 매장은 그 달 외부몰 평균 "
+                "수수료율로 채웠어요(가정). 자사몰 결제수수료가 지급수수료에도 들어 있으면 두 번 빠지니 확인이 필요해요.",
+                "자사부담쿠폰은 ERP 매출에서 아직 빠지지 않은 금액으로 보고 비용에 넣었어요(가정). 25년 공식 손익에는 쿠폰이 거의 없어서 전년비가 크게 보여요.",
+                "아직 유통코스트를 안 올린 달은 가장 최근에 올린 3개월의 평균 비율로 수수료와 쿠폰을 추정해요.",
+                "배송비를 두 번 빼지 않으려고 물류비는 회사 ERP 값(전사비용 시트)만 써요. 유통코스트에 올린 배송비와 몰물류비, 기타매출은 "
+                "손익 합계에 넣지 않았어요(가정).",
+                "유통코스트를 올린 매장은 비용을 알게 된 것이라 '비용 미확인 매장'에서 빠지고 이익에 들어가요. 그래서 제로라운지 외부몰도 올린 달부터 이익에 포함돼요."]
+    if any("ad" in d for d in a):
+        out.append("광고비를 올린 달은 외부몰과 공용 광고비를 외부몰 비용으로 봐요. 시뮬레이터에서는 외부몰 평균 수수료율에 들어가요.")
+        bud = [f"{i + 1}월" for i, d in enumerate(a) if d.get("bud")]
+        if bud:
+            out.append(f"광고비 중 {', '.join(bud)}은 실제금액이 비어 있는 매체를 월예산으로 계산했어요({sum(d.get('bud', 0) for d in a) / 1e6:,.0f}백만원). "
+                       "실제금액을 올리면 바뀌어요.")
+    return out + ["충당금은 자료가 정해지기 전이라 목표 금액 그대로예요."]
+
+
 def _pnl_view(data, live):
     """화면으로 보낼 데이터. live가 없으면 올려 둔 스냅샷 매출(공식 손익 매장 범위)로 보여준다."""
     d = {k: v for k, v in data.items() if k != "notes"}
@@ -17355,6 +17412,8 @@ def _pnl_view(data, live):
         # 매출 출처를 설명하던 예전 안내는 위 문장으로 대신한다
         old = ("24·25년 실적과", "26년 매출은", "26년 12월은") + (("26년 제품원가는",) if live.get("cost") else ())
         tail = [n for n in data["notes"] if not n.startswith(old)]
+        head += _pnl_act_notes(live)
+        d["act"] = live.get("act")
         d["cost"] = live.get("cost")
     else:
         d.update(r25=[r["rev"] for r in data["a25"]], pr25t=data["pr25"], part=True, space=data["pace"], live=False,
@@ -17450,7 +17509,12 @@ def render_pnl_sim():
         st.info("손익 데이터 파일을 올리면 화면이 나타나요." if lead else "아직 준비 중인 메뉴예요. 곧 여기에서 볼 수 있어요.")
         return
     data = json.loads(cur["v"])
-    live = _pnl_live(load_db(), data)
+    try:
+        act = _mon_act(_mon_load())
+    except Exception:
+        act = None
+        st.warning("올린 월 자료를 읽지 못해 비용을 추정값으로 보여드려요. 잠시 뒤 새로고침해 주세요.")
+    live = _pnl_live(load_db(), data, act)
     if live is None:
         st.warning("ERP 매출을 불러오지 못해 전에 저장해 둔 매출로 보여드려요. 잠시 뒤 새로고침해 주세요.")
     if lead:
@@ -17509,7 +17573,6 @@ input[type=number]{font:700 16px inherit;font-family:inherit;width:6em;height:44
 .ue{display:flex;height:46px;gap:2px;margin:6px 0 2px}.ue span{display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;overflow:hidden;white-space:nowrap;border-radius:3px;background:var(--line);color:var(--ink)}
 #tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);padding:7px 10px;border-radius:4px;font-size:14px;line-height:1.4;z-index:9;display:none;white-space:pre}
 li{margin:0 0 7px;max-width:80ch}ul{padding-left:20px;margin:8px 0}
-.slot{border:1.5px dashed var(--prev);border-radius:4px;padding:16px 18px}
 section{margin-top:44px}
 @media(max-width:820px){.two,.sim{grid-template-columns:minmax(0,1fr);gap:30px}.kpi,.res{grid-template-columns:repeat(2,minmax(0,1fr))}.res div{padding:8px 12px}.lv{grid-template-columns:8.6em minmax(0,1fr) 4em}.lv em{grid-column:1/-1;text-align:left;color:var(--sub);font-size:14px;margin-top:-6px}.lv.h{display:none}}
 @media(max-width:600px){table{font-size:13px}th,td{padding:6px 7px}.br{grid-template-columns:7.4em minmax(0,1fr) 3.8em;font-size:14px}}
@@ -17527,12 +17590,12 @@ section{margin-top:44px}
 <div class="scroll" id="pl" tabindex="0" aria-label="손익계산서 표"></div></section>
 
 <section class="two"><div><h3>이익이 왜 달라졌나</h3><p class="s" id="brt"></p><div class="seg" id="bv" style="width:max-content"><button data-v="a">전년 대비</button><button data-v="p">목표 대비</button></div><div id="brg" style="margin-top:12px"></div></div>
-<div><h3>월별 사업 직접이익</h3><p class="s">단위 백만원. 26년은 추정 비용 기준이에요.</p><div class="key"><span><i style="background:var(--prev)"></i>25년 실적</span><span><i style="background:var(--upf)"></i><i style="background:var(--downf);margin-left:-4px"></i>26년 이익·손실</span></div><svg id="mc" height="300" role="img" aria-label="월별 사업 직접이익 25년과 26년 비교"></svg></div></section>
+<div><h3>월별 사업 직접이익</h3><p class="s">단위 백만원. 26년은 올린 비용과 추정 비용을 함께 쓴 값이에요.</p><div class="key"><span><i style="background:var(--prev)"></i>25년 실적</span><span><i style="background:var(--upf)"></i><i style="background:var(--downf);margin-left:-4px"></i>26년 이익·손실</span></div><svg id="mc" height="300" role="img" aria-label="월별 사업 직접이익 25년과 26년 비교"></svg></div></section>
 </div></div>
 
 <div class="band dark"><div class="in">
 <h2>BEP 시뮬레이터: 27년 손익 미리 보기</h2>
-<p>26년 구조에서 출발해요. 버튼을 드래그하면 아래 결과가 바로 바뀌어요. 비용을 아는 매장(공식 손익 범위)의 매출만 써요. <span id="sb"></span></p>
+<p>26년 구조에서 출발해요. 버튼을 드래그하면 아래 결과가 바로 바뀌어요. 비용을 아는 매장(공식 손익 매장과 유통코스트를 올린 매장)의 매출만 써요. <span id="sb"></span></p>
 <div class="bar" id="ps"><button data-p="e26">26년 추정 구조</button><button data-p="p26">26년 목표 구조</button><button data-p="a25">25년 실적 구조</button><label class="ck"><input type="checkbox" id="alloc">본사 배부비 <span id="al"></span> 포함</label><label class="ck"><input type="checkbox" id="pfix">충당금을 고정비로 보기</label></div>
 <div class="res" id="res" aria-live="polite"></div>
 <div class="sim"><div id="sls"></div>
@@ -17547,8 +17610,8 @@ section{margin-top:44px}
 </div></div>
 
 <div class="band"><div class="in">
-<h2>비용 자료 연결</h2><p>자료가 들어오면 추정값이 실제 값으로 바뀌어요. 업로드 방식은 다음 주에 받을 파일 양식에 맞춰 정해요.</p>
-<div class="two" style="gap:20px"><div class="slot"><h3>전사 ERP 계정별 비용</h3><p class="s">경비, 광고선전비, 촬영비, 물류비, 수수료, 부자재, 판매촉진비. 인건비 자료는 팀장만 보고 올리며, 화면에는 총액만 나와요.</p><b>자료 대기 중</b></div><div class="slot"><h3>외부 유통 채널별 수수료</h3><p class="s">무신사, 네이버, 쿠팡, 댄블, LF몰 등 채널별 판매수수료와 본사 부담 쿠폰</p><b>자료 대기 중</b></div></div>
+<h2>비용 자료 등록 현황</h2><p>왼쪽 메뉴의 <b>월 자료 등록</b>에서 엑셀을 올리면 추정값이 실제 값으로 바뀌어요. 26년 기준이에요.</p>
+<div class="scroll" id="rg" tabindex="0" aria-label="비용 자료 등록 현황"></div>
 <h3 style="margin-top:32px">숫자를 이렇게 만들었어요</h3>
 <ul id="nt"></ul></div></div>
 <div id="tip"></div>
@@ -17559,15 +17622,27 @@ const D=JSON.parse(document.getElementById('d').textContent),$=i=>document.getEl
 const COST=['cogs','prov','fee','promo','coup','logi','ad','shoot','samp','ship','comm','sub','labor','exp'];
 // rev·tcogs=화면 매출·제품원가(ERP 전체 매장), srev·cogs=비용 자료가 있는 매장(공식 손익 범위). 이익·시뮬레이터는 srev·cogs 기준
 let bas='in';const C=D.cost,IN=C&&{c25:C.c25,sc25:C.sc25,c26:C.c26,sc26:C.sc26},A25=D.a25.map((d,i)=>({...d,rev:D.r25[i],srev:d.rev,cogs:C?C.sc25[i]:d.cogs,tcogs:C?C.c25[i]:d.cogs})),P26=D.p26.map(d=>({...d,srev:d.rev,tcogs:d.cogs}));
-const E=D.s26.map((s,i)=>{const p=D.p26[i],q=i==11,srev=s.srev*(q?D.space:1),d={...p,rev:s.rev*(q?D.pace:1),srev,cogs:C?C.sc26[i]*(q?D.space:1):srev/s.spr*D.K};d.tcogs=C?C.c26[i]*(q?D.pace:1):d.cogs;for(const k of['fee','promo','logi','sub'])d[k]=p[k]/p.rev*srev;return d});
+const E=D.s26.map((s,i)=>{const p=D.p26[i],q=i==11,srev=s.srev*(q?D.space:1),d={...p,rev:s.rev*(q?D.pace:1),srev,cogs:C?C.sc26[i]*(q?D.space:1):srev/s.spr*D.K};d.tcogs=C?C.c26[i]*(q?D.pace:1):d.cogs;for(const k of['fee','promo','logi','sub'])d[k]=p[k]/p.rev*srev;d.adx=0;return d});
+// 올린 월 자료로 추정값 바꾸기. SRC[손익 키][월] = 0 추정 / 1 올린 값 / 2 올린 값+일부 추정 / 3 올린 값+일부 예산
+const ACT=D.act||[],SRC=Object.fromEntries(COST.map(k=>[k,Array(12).fill(0)]));
+A25.forEach(d=>d.adx=0);P26.forEach(d=>d.adx=0);
+E.forEach((d,i)=>{const a=ACT[i]||{};
+ if('fee'in a){d.fee=a.fee+a.est*d.srev;d.coup=a.coup;d.promo=0;SRC.fee[i]=a.est>.0005?2:1;SRC.coup[i]=SRC.promo[i]=1}
+ else{const q=E.slice(0,i).filter((_,j)=>ACT[j]&&'fee'in ACT[j]).slice(-3);if(q.length){const t=sum(q,x=>x.srev);d.fee=sum(q,x=>x.fee)/t*d.srev;d.coup=sum(q,x=>x.coup)/t*d.srev;d.promo=0}}
+ if('ad'in a){d.ad=a.ad;d.adx=a.adx;SRC.ad[i]=a.bud?3:1}
+ for(const k of['logi','shoot','comm','sub','samp','ship','labor','exp'])if(k in a){d[k]=a[k];SRC[k][i]=1}});
+const anyAct=COST.some(k=>SRC[k].some(x=>x));
 const tagOf={a:A25.map((d,i)=>d.rev/D.pr25t[i]),e:E.map((d,i)=>d.rev/D.s26[i].pr)};
-const agg=(L,a,b,t)=>{const o={rev:sum(L.slice(a,b),d=>d.rev),srev:sum(L.slice(a,b),d=>d.srev),tcogs:sum(L.slice(a,b),d=>d.tcogs)};for(const k of COST)o[k]=sum(L.slice(a,b),d=>d[k]);if(t)o.tag=sum(t.slice(a,b),x=>x);return o};
+const agg=(L,a,b,t)=>{const o={rev:sum(L.slice(a,b),d=>d.rev),srev:sum(L.slice(a,b),d=>d.srev),tcogs:sum(L.slice(a,b),d=>d.tcogs),adx:sum(L.slice(a,b),d=>d.adx)};for(const k of COST)o[k]=sum(L.slice(a,b),d=>d[k]);if(t)o.tag=sum(t.slice(a,b),x=>x);return o};
 const cost=d=>sum(COST,k=>d[k]),prof=d=>d.srev-cost(d);
 const f0=x=>Math.round(x).toLocaleString('ko-KR').replace(/^-0$/,'0'),mm=x=>f0(x/M),sg=x=>(x>0?'+':'')+x,ok=x=>(x/1e8).toFixed(1)+'억',cls=x=>x<0?'neg':'pos';
 const ROWS=[['매출액',d=>d.rev,'m'],['판가율',d=>d.tag?d.rev/d.tag*100:null,'r'],['매출원가',d=>d.tcogs+d.prov,'m'],['제품매출원가',d=>d.tcogs,'c'],['충당금',d=>d.prov,'c'],['유통비',d=>d.fee+d.promo+d.coup,'m'],['유통판매수수료',d=>d.fee,'c'],['판촉비·쿠폰',d=>d.promo+d.coup,'c'],['직접비1',d=>d.logi+d.ad+d.shoot+d.samp+d.ship+d.comm+d.sub,'m'],['물류비',d=>d.logi,'c'],['광고선전비',d=>d.ad,'c'],['촬영비',d=>d.shoot,'c'],['지급수수료',d=>d.comm,'c'],['부자재·샘플·운반',d=>d.sub+d.samp+d.ship,'c'],['직접비2',d=>d.labor+d.exp,'m'],['인건비',d=>d.labor,'c'],['경비',d=>d.exp,'c'],...(D.live?[['비용 미확인 매장',d=>d.rev-d.srev-d.tcogs+d.cogs,'m']]:[]),['사업 직접이익',prof,'t'],['직접이익률',d=>prof(d)/d.rev*100,'r']];
 const ERP=new Set(D.live?['매출액','판가율',...(C?['제품매출원가']:[])]:[]),rc=r=>r[2]+(ERP.has(r[0])?' erp':'');   // ERP와 새로 연결되는 항목은 여기에 추가
 const UP=['유통판매수수료','판촉비·쿠폰','물류비','광고선전비','촬영비','지급수수료','부자재·샘플·운반','인건비','경비'];   // 로우데이터를 올려야 하는 항목. 순서가 곧 항목 번호 1)~9) (261224 중태님)
 const EST=new Set(ROWS.map(r=>r[0]).filter(n=>n!='매출액'&&n!='판가율'&&n!='비용 미확인 매장'&&!ERP.has(n)));
+const KEY={'유통판매수수료':['fee'],'판촉비·쿠폰':['promo','coup'],'물류비':['logi'],'광고선전비':['ad'],'촬영비':['shoot'],'지급수수료':['comm'],'부자재·샘플·운반':['sub','samp','ship'],'인건비':['labor'],'경비':['exp'],'유통비':['fee','promo','coup'],'직접비1':['logi','ad','shoot','samp','ship','comm','sub'],'직접비2':['labor','exp']};
+const srcAt=(n,i)=>{const v=(KEY[n]||[]).map(k=>SRC[k][i]);return !v.length||v.includes(0)?0:Math.max(...v)};
+function stag(n){const v=Array.from({length:mo},(_,i)=>srcAt(n,i)),c=v.filter(x=>x).length;return !c?'추정':c<mo?`실적 ${c}/${mo}개월`:v.includes(3)?'실적, 일부 예산':v.includes(2)?'실적, 일부 추정':'실적'}
 let mo=11,view='s',bv='a',st,cur='e26',saved=[];
 const val=(r,x)=>x==null||!isFinite(x)?'–':r[2]=='r'?x.toFixed(1)+'%':mm(x);
 const dl=(r,a,b)=>{ // b 대비 a
@@ -17578,19 +17653,19 @@ const dl=(r,a,b)=>{ // b 대비 a
 const sh=(r,d)=>r[2]=='r'?'':(r[1](d)/d.rev*100).toFixed(1)+'%',pc=(r,d,n)=>`<td class="pc${n?' now':''}">${sh(r,d)}</td>`,sm=(r,d)=>r[2]=='r'?'':`<small class="pc">${sh(r,d)}</small>`;
 function pl(){
  const rows=ROWS.filter(r=>$('det').checked||r[2]!='c'),A=i=>agg(A25,i,i+1,tagOf.a),N=i=>agg(E,i,i+1,tagOf.e),ya=agg(A25,0,mo,tagOf.a),yn=agg(E,0,mo,tagOf.e),yp=agg(P26,0,mo);
- const nm=r=>`<th scope="row">${UP.includes(r[0])?`<span class="no">${UP.indexOf(r[0])+1})</span>`:''}${r[0]}${EST.has(r[0])?' <span class="e">추정</span>':C&&r[0]=='제품매출원가'?` <span class="e">${bas=='in'?'내부':'공식'} 기준</span>`:''}</th>`,dec=mo==12&&D.part?'예상':'';
+ const nm=r=>`<th scope="row">${UP.includes(r[0])?`<span class="no">${UP.indexOf(r[0])+1})</span>`:''}${r[0]}${EST.has(r[0])?` <span class="e">${stag(r[0])}</span>`:C&&r[0]=='제품매출원가'?` <span class="e">${bas=='in'?'내부':'공식'} 기준</span>`:''}</th>`,dec=mo==12&&D.part?'예상':'';
  let h;
  if(view=='s'){const a=A(mo-1),n=N(mo-1);
   h=`<table><thead><tr class="g"><th></th><th colspan="5">${mo}월 ${dec}</th><th colspan="8" class="gl">1~${mo}월 누계</th></tr><tr><th>백만원, 부가세 제외</th><th>25년</th><th>비중</th><th>26년</th><th>비중</th><th>전년비</th><th class="gl">25년</th><th>비중</th><th>26년</th><th>비중</th><th>전년비</th><th>26년 목표${C&&bas=='in'?'<br><span class="e">공식 기준</span>':''}</th><th>비중</th><th>목표비</th></tr></thead><tbody>`+rows.map(r=>{const v=r[1];return`<tr class="${rc(r)}">${nm(r)}<td>${val(r,v(a))}</td>${pc(r,a)}<td class="now">${val(r,v(n))}</td>${pc(r,n,1)}<td>${dl(r,v(n),v(a))}</td><td class="gl">${val(r,v(ya))}</td>${pc(r,ya)}<td class="now">${val(r,v(yn))}</td>${pc(r,yn,1)}<td>${dl(r,v(yn),v(ya))}</td><td>${val(r,v(yp))}</td>${pc(r,yp)}<td>${dl(r,v(yn),v(yp))}</td></tr>`}).join('')}
  else h=`<table><thead><tr><th>금액<br>매출 대비 비중<br>전년비</th><th>25년 1~${mo}월</th><th>26년 1~${mo}월</th>${E.map((_,i)=>`<th>${i+1}월${i==11&&D.part?' 예상':''}</th>`).join('')}</tr></thead><tbody>`+rows.map(r=>{const v=r[1];return`<tr class="${rc(r)}">${nm(r)}<td>${val(r,v(ya))}${sm(r,ya)}</td><td class="now">${val(r,v(yn))}${sm(r,yn)}<small>${dl(r,v(yn),v(ya))}</small></td>${E.map((_,i)=>`<td>${val(r,v(N(i)))}${sm(r,N(i))}<small>${dl(r,v(N(i)),v(A(i)))}</small></td>`).join('')}</tr>`}).join('');
  $('pl').innerHTML=h+'</tbody></table>';
- $('ptx').textContent=(mo==12&&D.part?'12월은 '+D.lastDay+'일까지 실매출을 월말까지 늘린 예상치예요. ':'')+'비중은 그 기간 매출을 100%로 놓은 값이에요. '+(D.live?'25·26년 매출과 판가율'+(C?', 제품매출원가':'')+'는 ERP 전체 매장 실적이고, 나머지 비용은 공식 손익 매장 기준이에요. "비용 미확인 매장"은 비용 자료가 없는 제로라운지·하우스·기업몰 등의 매출'+(C?'에서 제품원가를 뺀 금액이고,':'이고,')+' 이익을 0으로 두려고 뺐어요. ':'26년 매출과 판가율은 ERP 실적이에요. ')+'"추정" 항목은 비용 자료가 들어오기 전 임시 계산이에요. 비용은 줄면 파랑, 늘면 빨강이에요.';
+ $('ptx').textContent=(mo==12&&D.part?'12월은 '+D.lastDay+'일까지 실매출을 월말까지 늘린 예상치예요. ':'')+'비중은 그 기간 매출을 100%로 놓은 값이에요. '+(D.live?'25·26년 매출과 판가율'+(C?', 제품매출원가':'')+'는 ERP 전체 매장 실적이고, 나머지 비용은 공식 손익 매장 기준이에요. "비용 미확인 매장"은 비용 자료가 없는 제로라운지·하우스·기업몰 등의 매출'+(C?'에서 제품원가를 뺀 금액이고,':'이고,')+' 이익을 0으로 두려고 뺐어요. ':'26년 매출과 판가율은 ERP 실적이에요. ')+'"추정" 항목은 비용 자료가 들어오기 전 임시 계산이에요. '+(anyAct?'"실적"은 월 자료 등록에서 올린 값이고, "실적 3/11개월"은 11개월 중 3개월만 올렸다는 뜻이에요. ':'')+'비용은 줄면 파랑, 늘면 빨강이에요.';
  for(const b of $('mon').children)b.setAttribute('aria-pressed',+b.dataset.m==mo);for(const b of $('vw').children)b.setAttribute('aria-pressed',b.dataset.v==view);
  const pn=prof(yn),pa=prof(ya),pp=prof(yp),g=(yn.rev/ya.rev-1)*100;
  $('hl').textContent=`1~${mo}월 매출은 ${Math.abs(g)<.5?'전년과 비슷하고':`전년보다 ${Math.abs(g).toFixed(0)}% ${g<0?'줄었고':'늘었고'}`}, 직접이익은 ${ok(Math.abs(pn))} ${pn<0?'적자':'흑자'}로 추정돼요`;
  const pr1=yn.rev/yn.tag*100,pr0=ya.rev/ya.tag*100;
- $('hs').innerHTML=C?`판가율은 ${pr0.toFixed(1)}%에서 ${pr1.toFixed(1)}%로, 매출 대비 제품원가는 ${(ya.tcogs/ya.rev*100).toFixed(1)}%에서 ${(yn.tcogs/yn.rev*100).toFixed(1)}%로 바뀌었어요. <span class="e">매출과 제품원가는 ERP 실적이고 나머지 비용은 아직 추정이라, 실제 비용이 들어오면 이익은 달라져요.</span>`:`판가율이 ${pr0.toFixed(1)}%에서 ${pr1.toFixed(1)}%로 ${pr1<pr0?'내려가':'올라가'} 원가 부담이 ${pr1<pr0?'커졌어요':'줄었어요'}. <span class="e">매출은 ERP 실적이고 비용은 아직 추정이라, 실제 비용이 들어오면 이익은 달라져요.</span>`;
- $('kpi').innerHTML=[['누계 매출',ok(yn.rev),`전년비 ${sg(g.toFixed(1))}%`,0],['목표 달성률',(yn.rev/yp.rev*100).toFixed(0)+'%',`목표 ${ok(yp.rev)}${D.live?`. 공식 손익 매장만 보면 ${(yn.srev/yp.rev*100).toFixed(0)}%`:''}`,0],['누계 직접이익(추정)',ok(pn),`전년 ${ok(pa)}, 목표 ${ok(pp)}${C&&bas=='in'?'(공식 기준)':''}`,pn],['연말 마감 예상(추정)',ok(prof(agg(E,0,12))),`매출 ${ok(agg(E,0,12).rev)}`,prof(agg(E,0,12))]].map(k=>`<div><span>${k[0]}</span><b class="${k[3]<0?'neg':''}">${k[1]}</b><span>${k[2]}</span></div>`).join('');
+ $('hs').innerHTML=C?`판가율은 ${pr0.toFixed(1)}%에서 ${pr1.toFixed(1)}%로, 매출 대비 제품원가는 ${(ya.tcogs/ya.rev*100).toFixed(1)}%에서 ${(yn.tcogs/yn.rev*100).toFixed(1)}%로 바뀌었어요. <span class="e">매출과 제품원가는 ERP 실적이고 ${anyAct?'올리지 않은 비용은':'나머지 비용은 아직'} 추정이라, 실제 비용이 들어오면 이익은 달라져요.</span>`:`판가율이 ${pr0.toFixed(1)}%에서 ${pr1.toFixed(1)}%로 ${pr1<pr0?'내려가':'올라가'} 원가 부담이 ${pr1<pr0?'커졌어요':'줄었어요'}. <span class="e">매출은 ERP 실적이고 비용은 아직 추정이라, 실제 비용이 들어오면 이익은 달라져요.</span>`;
+ $('kpi').innerHTML=[['누계 매출',ok(yn.rev),`전년비 ${sg(g.toFixed(1))}%`,0],['목표 달성률',(yn.rev/yp.rev*100).toFixed(0)+'%',`목표 ${ok(yp.rev)}${D.live?`. ${anyAct?'비용을 아는':'공식 손익'} 매장만 보면 ${(yn.srev/yp.rev*100).toFixed(0)}%`:''}`,0],['누계 직접이익(추정)',ok(pn),`전년 ${ok(pa)}, 목표 ${ok(pp)}${C&&bas=='in'?'(공식 기준)':''}`,pn],['연말 마감 예상(추정)',ok(prof(agg(E,0,12))),`매출 ${ok(agg(E,0,12).rev)}`,prof(agg(E,0,12))]].map(k=>`<div><span>${k[0]}</span><b class="${k[3]<0?'neg':''}">${k[1]}</b><span>${k[2]}</span></div>`).join('');
  bridge(ya,yn,yp)}
 function bridge(ya,n,yp){
  const b=bv=='a'?ya:yp,f=d=>d.fee+d.promo+d.coup,r=(d,x)=>x/d.srev,ot=d=>d.comm+d.sub+d.samp+d.ship;
@@ -17598,7 +17673,7 @@ function bridge(ya,n,yp){
  let c=prof(b),lo=Math.min(0,c),hi=Math.max(0,c);const rs=[[bv=='a'?'25년 이익':'목표 이익',0,c,c,1]];for(const[t,v]of it){rs.push([t,c,c+v,v]);c+=v;lo=Math.min(lo,c);hi=Math.max(hi,c)}rs.push(['26년 추정',0,c,c,1]);
  const X=v=>(v-lo)/(hi-lo)*100,w=it.slice().sort((x,y)=>x[1]-y[1])[0],g=it.slice().sort((x,y)=>y[1]-x[1])[0];
  $('brg').innerHTML=rs.map(([t,a,z,v,k])=>`<div class="br ${k?'tt':''}"><span>${t}</span><i style="--z:${X(0)}%"><u style="left:${X(Math.min(a,z))}%;width:${Math.abs(X(z)-X(a))}%;background:var(${k?'--ink':v<0?'--downf':'--upf'})"></u></i><b class="${k?'':cls(v)}">${k?mm(v):sg(mm(v))}</b></div>`).join('');
- $('brt').textContent=`1~${mo}월 누계, 백만원. 비용이 추정이라 방향만 참고해 주세요. 가장 크게 깎은 건 ${w[0]}(${mm(w[1])}), 가장 크게 보탠 건 ${g[0]}(${sg(mm(g[1]))})이에요.`;
+ $('brt').textContent=`1~${mo}월 누계, 백만원. ${anyAct?'일부 비용이':'비용이'} 추정이라 방향만 참고해 주세요. 가장 크게 깎은 건 ${w[0]}(${mm(w[1])}), 가장 크게 보탠 건 ${g[0]}(${sg(mm(g[1]))})이에요.`;
  for(const x of $('bv').children)x.setAttribute('aria-pressed',x.dataset.v==bv)}
 const tip=$('tip');function tt(e,t){tip.textContent=t;tip.style.display='block';const w=tip.offsetWidth;tip.style.left=Math.min(innerWidth-w-8,Math.max(8,e.clientX+14))+'px';tip.style.top=Math.max(8,e.clientY-60)+'px'}
 function bars(id,a,b,n1,n2){const s=$(id),W=s.clientWidth,H=+s.getAttribute('height'),all=[...a,...b,0],hi=Math.max(...all)/M,lo=Math.min(...all)/M,st=[20,50,100,200,500,1000,2000].find(q=>(hi-lo)/q<=5)||5000,T=Math.ceil(hi/st)*st,B=Math.floor(lo/st)*st,L=44,Y=v=>8+(T-v)/(T-B)*(H-34),cw=(W-L)/12,bw=Math.min(16,cw*.36);let h='';
@@ -17609,7 +17684,7 @@ function bars(id,a,b,n1,n2){const s=$(id),W=s.clientWidth,H=+s.getAttribute('hei
 // ---- 시뮬레이터
 const FX=d=>d.shoot+d.samp+d.ship+d.comm+d.labor+d.exp,OWNF=D.ownFee,sc=o=>({...o,rev:o.srev}),ea=sc(agg(E,0,12)),aa=sc(agg(A25,0,12)),pa=sc(agg(P26,0,12)),aTag=sum(D.a25.map((d,i)=>d.rev/D.pr25[i]),x=>x);
 const ownRev=E.map((d,i)=>d.srev*D.s26[i].own),oS=sum(ownRev,x=>x)/ea.rev,oP=sum(ownRev,x=>x)/sum(ownRev.map((x,i)=>x/D.s26[i].ownpr),x=>x);
-const mk=(d,own,prO,K)=>{const cr=d.cogs/d.rev;return{K,rev:d.rev,prO,prE:(1-own)*K/(cr-own*K/prO),own,ext:((d.fee+d.promo+d.coup)/d.rev-own*OWNF)/(1-own),ad:d.ad/d.rev/own,logi:d.logi/d.rev,prov:d.prov/d.rev,sub:d.sub/d.rev,fix:FX(d)}};
+const mk=(d,own,prO,K)=>{const cr=d.cogs/d.rev;return{K,rev:d.rev,prO,prE:(1-own)*K/(cr-own*K/prO),own,ext:((d.fee+d.promo+d.coup+d.adx)/d.rev-own*OWNF)/(1-own),ad:(d.ad-d.adx)/d.rev/own,logi:d.logi/d.rev,prov:d.prov/d.rev,sub:d.sub/d.rev,fix:FX(d)}};
 const P={},eTag=sum(E.map((d,i)=>d.srev/D.s26[i].spr),x=>x);
 function presets(){const k=pa.rev?D.K/(pa.cogs/pa.rev):0,q=D.own25.pr/(aa.rev/aTag);P.e26=mk(ea,oS,oP,C?ea.cogs/eTag:D.K);P.a25=mk(aa,D.own25.share,D.own25.pr,C?aa.cogs/aTag:D.K);P.p26=mk(pa,oS,k*q,D.K)}
 presets();
@@ -17624,7 +17699,7 @@ function blab(){if(!C)return;const n=bas=='in';$('bbar').hidden=false;for(const 
 const PN={e26:'26년 추정',p26:'26년 목표',a25:'25년 실적'};
 const opt=()=>({alloc:$('alloc').checked,pfix:$('pfix').checked});
 function calc(s,o=opt()){const K=s.K||D.K,v=s.own*K/s.prO+(1-s.own)*K/s.prE+s.own*OWNF+(1-s.own)*s.ext+s.own*s.ad+s.logi+s.sub+(o.pfix?0:s.prov),fix=s.fix+(o.alloc?D.alloc:0)+(o.pfix?s.prov*(s.pb||s.rev):0),cm=1-v,p=cm*s.rev-fix;return{cm,fix,p,bep:cm>0?fix/cm:Infinity,v}}
-const SN={rev:'연 매출',prO:'자사몰 판가율',prE:'외부몰 판가율',own:'자사몰 매출 비중',ext:'외부몰 평균 수수료율',ad:'자사몰 광고비율 (자사몰 매출 대비)',logi:'물류비율',prov:'충당금(평가감) 비율',fix:'고정비 (인건비·경비·촬영비 등)'},SL=D.sliders.map(([k,a,b,t])=>k=='rev'||k=='fix'?[k,SN[k],a,b,t,1e8,'억']:[k,SN[k],a,b,t,.01,'%']);
+const SN={rev:'연 매출',prO:'자사몰 판가율',prE:'외부몰 판가율',own:'자사몰 매출 비중',ext:E.some(d=>d.adx)?'외부몰 평균 수수료율(광고비 포함)':'외부몰 평균 수수료율',ad:'자사몰 광고비율 (자사몰 매출 대비)',logi:'물류비율',prov:'충당금(평가감) 비율',fix:'고정비 (인건비·경비·촬영비 등)'},SL=D.sliders.map(([k,a,b,t])=>k=='rev'||k=='fix'?[k,SN[k],a,b,t,1e8,'억']:[k,SN[k],a,b,t,.01,'%']);
 $('sls').innerHTML=SL.map(([k,t,a,b,s,u,n])=>`<div class="sl"><label for="r-${k}"><span>${t}</span><output id="o-${k}"></output></label><input type="range" id="r-${k}" min="${a}" max="${b}" step="${s}"><div class="s"><span>${a}${n}</span><span id="b-${k}"></span><span>${b}${n}</span></div></div>`).join('');
 const fv=(k,x)=>{const q=SL.find(z=>z[0]==k);return(x/q[5]).toFixed(1)+q[6]};
 const LV=[['rev','매출 10% 늘리기',s=>({rev:s.rev*1.1})],['prO','자사몰 판가율 +1%p',s=>({prO:s.prO+.01})],['prE','외부몰 판가율 +1%p',s=>({prE:s.prE+.01})],['own','자사몰 비중 +5%p',s=>({own:Math.min(.95,s.own+.05)})],['ext','외부몰 수수료 -1%p',s=>({ext:s.ext-.01})],['ad','자사몰 광고비율 -1%p',s=>({ad:s.ad-.01})],['logi','물류비율 -1%p',s=>({logi:s.logi-.01})],['prov','충당금 비율 -1%p',s=>({prov:s.prov-.01})],['fix','고정비 5% 줄이기',s=>({fix:s.fix*.95})]];
@@ -17661,12 +17736,513 @@ const LS='pnl-sim-v1',store=()=>{try{localStorage.setItem(LS,JSON.stringify(save
 $('sv').onclick=()=>{saved=[...saved,{...st,b:C?bas:''}].slice(-3);store();scen(calc(st))};$('cl').onclick=()=>{saved=[];store();scen(calc(st))};
 $('mon').innerHTML=E.map((_,i)=>`<button data-m="${i+1}">${i+1}월</button>`).join('');
 $('mon').onclick=e=>{if(e.target.dataset.m){mo=+e.target.dataset.m;pl()}};$('vw').onclick=e=>{if(e.target.dataset.v){view=e.target.dataset.v;pl()}};$('bv').onclick=e=>{if(e.target.dataset.v){bv=e.target.dataset.v;pl()}};$('det').onchange=pl;
-for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);blab();$('bb').onclick=e=>{const b=e.target.dataset.b;if(b&&b!=bas)basis(b)};$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). 나머지는 공식 손익 파일의 값이거나 추정이에요.${C?`${C.noage25+C.noage26>.0005?` 연차를 몰라 100% 반영한 비중은 25년 ${(C.noage25*100).toFixed(1)}%, 26년 ${(C.noage26*100).toFixed(1)}%예요.`:''}${C.src25[0]>.9995&&C.src26[0]>.9995?'':`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';$('src').insertAdjacentHTML('beforeend',`<br><b>1)~${UP.length}) 번호가 붙은 항목은 로우데이터를 올려야 하는 비용</b>이에요.`);
+$('rg').innerHTML=`<table><thead><tr><th>항목</th>${E.map((_,i)=>`<th>${i+1}월</th>`).join('')}</tr></thead><tbody>${UP.map((n,q)=>`<tr><th scope="row"><span class="no">${q+1})</span>${n}</th>${E.map((_,i)=>{const v=srcAt(n,i);return`<td>${v?(v==3?'<b>일부 예산</b>':v==2?'<b>일부 추정</b>':'<b>실적</b>'):'<span class="e">추정</span>'}</td>`}).join('')}</tr>`).join('')}</tbody></table>`;
+for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);blab();$('bb').onclick=e=>{const b=e.target.dataset.b;if(b&&b!=bas)basis(b)};$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). 나머지는 ${anyAct?'올린 월 자료, ':''}공식 손익 파일의 값이거나 추정이에요.${C?`${C.noage25+C.noage26>.0005?` 연차를 몰라 100% 반영한 비중은 25년 ${(C.noage25*100).toFixed(1)}%, 26년 ${(C.noage26*100).toFixed(1)}%예요.`:''}${C.src25[0]>.9995&&C.src26[0]>.9995?'':`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';$('src').insertAdjacentHTML('beforeend',`<br><b>1)~${UP.length}) 번호가 붙은 항목은 로우데이터를 올려야 하는 비용</b>이에요.`);
 pl();load('e26');
 let lw=0;const ro=new ResizeObserver(()=>{const w=$('mc').clientWidth;if(w==lw)return;lw=w;bars('mc',A25.map(prof),E.map(prof),'25년','26년');sim()});ro.observe($('mc'));
 }
 </script></body></html>
 """
+
+
+# ==============================================================================
+# 📥 월 자료 등록 — 261228 신설(중태님): 비용 로우데이터를 한 달에 엑셀 한 파일(시트 네 장)로 올린다
+#   · 시트: 유통코스트(1·2번 항목) / 광고비(4번) / 광고성과(손익에는 안 씀) / 전사비용(3·5·6·7·8·9번, 인건비는 월 총액 한 줄)
+#   · pnl_snapshot 테이블에 'mon|시트|연월…' 줄로 나눠 저장한다. 여러 명이 동시에 올려도 서로 덮어쓰지 않고,
+#     같은 달(전사비용은 같은 계정, 광고성과는 같은 기간·매장·매체)을 다시 올리면 새 값으로 바뀐다.
+#   · 올리기 권한 = 팀장 + 팀장이 이 화면에서 항목별로 지정한 담당자("mon_owner" 줄). 저장 직전에 DB에서 다시 확인한다.
+#   · 저장소가 공개 상태라 금액·담당자 이름을 코드에 적지 말 것. 팀원별 인건비는 받지 않는다.
+# ==============================================================================
+_MON_SHEETS = {"uc": "유통코스트", "ad": "광고비", "pf": "광고성과", "co": "전사비용"}
+# 시트별 열: (열 이름, 너비, 종류) — k 구분값 / n 금액·숫자 / t 글자 / r 참고(읽지 않아도 됨) / d 날짜
+_MON_COLS = {
+    "uc": [("연월", 10, "k"), ("매장코드", 10, "k"), ("매장명(참고)", 22, "r"), ("정산매출", 15, "n"), ("판매수수료", 14, "n"),
+           ("자사부담쿠폰", 13, "n"), ("기타정산비용", 13, "n"), ("몰물류비", 13, "n"), ("배송비", 13, "n"), ("고객배송비", 13, "n"),
+           ("기타매출", 12, "n"), ("비고", 22, "t")],
+    "ad": [("연월", 10, "k"), ("매장코드", 10, "k"), ("매장명(참고)", 22, "r"), ("매체", 22, "k"), ("월예산", 14, "n"),
+           ("실제금액", 14, "n"), ("환급조정", 13, "n"), ("비고", 48, "t")],
+    "pf": [("시작일", 12, "d"), ("종료일", 12, "d"), ("매장코드", 10, "k"), ("매체", 16, "k"), ("캠페인", 28, "k"), ("그룹", 20, "k"),
+           ("타겟", 11, "k"), ("노출", 12, "n"), ("클릭", 10, "n"), ("광고비", 13, "n"), ("구매", 9, "n"), ("매출", 14, "n")],
+    "co": [("연월", 10, "k"), ("계정", 16, "k"), ("손익항목(참고)", 22, "r"), ("금액", 16, "n"), ("부가세", 10, "t"), ("비고", 44, "t")],
+}
+# 전사비용 계정 → (손익 키, 손익항목 이름, 담당 단위)
+_MON_ACC = {"물류비": ("logi", "3) 물류비", "logi"), "촬영비": ("shoot", "5) 촬영비", "shoot"),
+            "지급수수료": ("comm", "6) 지급수수료", "comm"), "부자재비": ("sub", "7) 부자재·샘플·운반", "sub"),
+            "샘플비": ("samp", "7) 부자재·샘플·운반", "sub"), "운반비": ("ship", "7) 부자재·샘플·운반", "sub"),
+            "인건비": ("labor", "8) 인건비", "labor"), "경비": ("exp", "9) 경비", "exp")}
+# 담당자를 지정하는 단위
+_MON_UNITS = {"uc": "1) 유통판매수수료, 2) 판촉비·쿠폰 (유통코스트 시트)", "logi": "3) 물류비", "ad": "4) 광고선전비 (광고비 시트)",
+              "shoot": "5) 촬영비", "comm": "6) 지급수수료", "sub": "7) 부자재·샘플·운반", "labor": "8) 인건비 (월 총액)",
+              "exp": "9) 경비", "pf": "광고성과 시트"}
+_MON_GUIDE = [
+    ("쓰는 방법", "담당자가 자기 시트만 채워서 올려도 돼요. 빈 시트와 금액이 빈 줄은 ERP가 건너뛰어요. 노란 칸이 입력 칸이고, 회색 칸은 참고용이에요."),
+    ("올리는 때", "다음 달 초, 마감 뒤 한 번이에요. 같은 달을 다시 올리면 새 값으로 바뀌어요. 유통코스트와 광고비는 그 달 전체가 바뀌니 모든 줄을 넣어 주세요."),
+    ("금액", "원 단위로 넣어요. 유통코스트, 광고비, 광고성과는 부가세 포함이고, 전사비용은 부가세 칸에 포함/제외를 골라요."),
+    ("이름", "ERP가 시트 이름과 열 이름으로 읽어요. 이름은 바꾸지 말아 주세요."),
+    ("유통코스트", "외부몰 한 곳의 한 달이 한 줄이에요. 정산매출은 \"2)정산기준매출\", 판매수수료는 \"기본매출수수료 Total\", 자사부담쿠폰은 \"A)쿠폰(자사부담)\", 기타정산비용은 \"기타 비용1\", 몰물류비는 \"기타 비용2\", 고객배송비는 \"배송비 매출\"이에요."),
+    ("유통코스트 주의", "ERP 매출에서 이미 빠진 쿠폰은 넣지 않아요. 부가세가 빠진 정산서는 1.1을 곱해서 넣어요. 광고비는 광고비 시트에만 넣어요."),
+    ("광고비", "한 매장, 한 매체의 한 달이 한 줄이에요. 마크업까지 더한 금액이에요. 여러 매장에 걸친 광고는 매장코드에 \"공용\"이라고 넣어요. 환급은 마이너스로 넣어요. 실제금액이 비어 있으면 월예산으로 계산해요."),
+    ("광고성과", "한 광고 그룹의 한 주가 한 줄이에요. 매체 화면의 금액을 그대로 넣어요. 달이 바뀌는 주는 말일에서 두 줄로 나눠요."),
+    ("전사비용", "회사 ERP의 온라인사업팀 귀속분이에요. 광고선전비와 유통판매수수료는 다른 시트와 겹치니 넣지 않아요. 비용이 없던 계정은 0으로 넣어요."),
+    ("인건비", "전사비용 시트의 인건비 줄에 월 총액만 넣어요. 팀원 이름이나 개인별 금액은 넣지 않아요. 부가세는 제외로 골라요."),
+]
+
+
+def _mon_num(v):
+    """엑셀 칸 → 숫자(빈 칸은 None). 숫자가 아니면 ValueError."""
+    if v is None or isinstance(v, bool):
+        if v is None:
+            return None
+        raise ValueError
+    if isinstance(v, str):
+        v = v.replace(",", "").replace("원", "").replace("₩", "").strip()
+        if v in ("", "-", "–"):
+            return None
+    x = float(v)
+    if not math.isfinite(x) or abs(x) > 1e12:
+        raise ValueError
+    return round(x)
+
+
+def _mon_ym(v):
+    """연월 칸 → 'YYYY-MM'. 엑셀이 날짜로 바꿔 놓은 칸, 202611, 26년 11월도 읽는다."""
+    import re
+    if hasattr(v, "year"):
+        y, m = v.year, v.month
+    else:
+        s = str(v).strip()
+        g = re.fullmatch(r"(\d{4}|\d{2})\s*[-./년]\s*(\d{1,2})\s*월?", s) or re.fullmatch(r"(\d{4})(\d{2})(?:\.0)?", s)
+        if not g:
+            raise ValueError
+        y, m = int(g[1]), int(g[2])
+        y += 2000 if y < 100 else 0
+    if not 1 <= m <= 12:
+        raise ValueError
+    return f"{y}-{m:02d}"
+
+
+def _mon_day(v):
+    if hasattr(v, "year"):
+        return f"{v.year}-{v.month:02d}-{v.day:02d}"
+    d = pd.to_datetime(str(v).strip().replace(".", "-").rstrip("-"), errors="coerce")
+    if pd.isna(d):
+        raise ValueError
+    return d.strftime("%Y-%m-%d")
+
+
+def _mon_table(ws, kind):
+    """시트에서 제목 줄을 찾아 (행 번호, {열 이름: 값}) 목록으로. 제목이 다르면 ValueError."""
+    import re
+    want = [c[0] for c in _MON_COLS[kind]]
+    need = {c[0] for c in _MON_COLS[kind] if c[2] != "r" and c[0] != "비고"}
+    pos, out = None, []
+    for i, row in enumerate(ws.iter_rows(values_only=True, max_col=60), 1):
+        if pos is None:
+            names = {re.sub(r"\s", "", str(v)): j for j, v in enumerate(row) if v is not None}
+            if need <= set(names):
+                pos = {n: names[n] for n in want if n in names}
+            elif i >= 10:
+                break
+            continue
+        if i > 20000:
+            raise ValueError("줄이 너무 많아요. 2만 줄까지만 읽어요.")
+        rec = {n: (row[j].strip() or None) if isinstance(row[j], str) else row[j] for n, j in pos.items()}
+        if any(v is not None for v in rec.values()):
+            out.append((i, rec))
+    if pos is None:
+        raise ValueError("제목 줄을 찾지 못했어요. 필요한 열: " + ", ".join(n for n in want if n in need))
+    return out
+
+
+def _mon_parse(blob, now_ym):
+    """올린 엑셀 → (저장할 묶음 {DB 키: {"rows": [...]}}, 시트별 오류 {kind: [문장]}, 참고 문장 목록). 오류가 있는 시트는 묶음에서 뺀다."""
+    import re
+    import io
+    import openpyxl
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(blob), data_only=True)
+    except Exception as ex:
+        raise ValueError("엑셀 파일(xlsx)로 열리지 않아요.") from ex
+    names = {re.sub(r"\s", "", ws.title): ws for ws in wb.worksheets}
+    packs, errs, info = {}, {}, []
+    if not any(t in names for t in _MON_SHEETS.values()):
+        raise ValueError("시트 이름이 맞지 않아요. 필요한 이름: " + ", ".join(_MON_SHEETS.values()))
+    y, m = map(int, now_ym.split("-"))
+    next_ym = f"{y + m // 12}-{m % 12 + 1:02d}"
+    for kind, title in _MON_SHEETS.items():
+        if title not in names:
+            continue
+        bad, got, seen, skip = [], {}, set(), 0
+        try:
+            table = _mon_table(names[title], kind)
+        except ValueError as ex:
+            errs[kind] = [str(ex)]
+            continue
+        cols = _MON_COLS[kind]
+        for i, rec in table:
+            r, ok = {}, True
+            for n, _, t in cols:
+                if t != "n":
+                    continue
+                try:
+                    r[n] = _mon_num(rec.get(n))
+                except (ValueError, TypeError):
+                    bad.append(f"{i}행 '{n}' 칸이 숫자가 아니에요.")
+                    ok = False
+            if not ok:
+                continue
+            if all(v is None for v in r.values()):   # 금액이 하나도 없는 줄 = 아직 안 채운 줄
+                skip += 1
+                continue
+            try:
+                for n in ("연월",) if kind != "pf" else ("시작일", "종료일"):
+                    r[n] = _mon_ym(rec.get(n)) if n == "연월" else _mon_day(rec.get(n))
+            except ValueError:
+                bad.append(f"{i}행 {'연월' if kind != 'pf' else '날짜'}을 읽지 못했어요. (예: {'2026-11' if kind != 'pf' else '2026-11-23'})")
+                continue
+            ym = r.get("연월") or r["시작일"][:7]
+            if ym < "2026-01" or ym > (next_ym if kind == "ad" else now_ym):
+                bad.append(f"{i}행 {ym}은 올릴 수 없는 달이에요. 2026년 1월부터 {'다음 달' if kind == 'ad' else '이번 달'}까지만 받아요.")
+                continue
+            for n, _, t in cols:
+                if t in "ktr" and n != "연월":
+                    r[n] = "" if rec.get(n) is None else str(rec[n]).strip()[:200]
+            if "매장코드" in r:
+                r["매장코드"] = r["매장코드"].upper()
+            miss = [n for n in ("매장코드", "매체", "계정") if n in r and not r[n]]
+            if miss:
+                bad.append(f"{i}행 {', '.join(miss)} 칸이 비어 있어요.")
+                continue
+            if kind == "uc":
+                key, uniq = ("uc", ym), r["매장코드"]
+            elif kind == "ad":
+                key, uniq = ("ad", ym), (r["매장코드"], r["매체"])
+            elif kind == "co":
+                if r["계정"] not in _MON_ACC:
+                    bad.append(f"{i}행 계정 '{r['계정']}'은 받지 않아요. 쓸 수 있는 계정: {', '.join(_MON_ACC)}")
+                    continue
+                if r["부가세"] not in ("포함", "제외"):
+                    bad.append(f"{i}행 {r['계정']}의 부가세 칸에 포함 또는 제외를 골라 주세요.")
+                    continue
+                key, uniq = ("co", ym, r["계정"]), 0
+            else:
+                if r["종료일"] < r["시작일"] or r["종료일"][:7] != ym:
+                    bad.append(f"{i}행 기간은 같은 달 안이어야 해요. 달이 바뀌는 주는 말일에서 두 줄로 나눠 주세요.")
+                    continue
+                r["타겟"] = r["타겟"] or "구분없음"
+                key, uniq = ("pf", r["시작일"], r["종료일"], r["매장코드"], r["매체"]), (r["캠페인"], r["그룹"], r["타겟"])
+            if (key, uniq) in seen:
+                bad.append(f"{i}행이 앞줄과 겹쳐요. 같은 {'매장' if kind == 'uc' else '계정' if kind == 'co' else '매장·매체' if kind == 'ad' else '캠페인·그룹'}은 한 줄로 합쳐 주세요.")
+                continue
+            seen.add((key, uniq))
+            got.setdefault("mon|" + "|".join(key), {"rows": []})["rows"].append(r)
+        if bad:
+            errs[kind] = bad
+        else:
+            packs.update(got)
+            if not got:
+                info.append(f"{title} 시트는 채운 줄이 없어 건너뛰었어요.")
+            elif skip:
+                info.append(f"{title} 시트에서 금액이 빈 {skip}줄은 건너뛰었어요.")
+    return packs, errs, info
+
+
+def _mon_load():
+    """등록된 월 자료 전부: {DB 키: {"rows", "who", "updated_at"}}"""
+    import json
+    with get_engine().connect() as conn:
+        rs = conn.execute(text('SELECT "k","v","who","updated_at" FROM "pnl_snapshot" WHERE "k" LIKE :p'), {"p": "mon|%"}).fetchall()
+    return {r[0]: {"rows": json.loads(r[1])["rows"], "who": r[2], "updated_at": r[3]} for r in rs}
+
+
+def _mon_unit(key):
+    p = key.split("|")
+    return _MON_ACC[p[3]][2] if p[1] == "co" else p[1]
+
+
+def _mon_units_of_me():
+    """지금 로그인한 사람이 올릴 수 있는 단위와 팀장 여부. 세션값이 아니라 DB에서 확인한다."""
+    import json
+    if _pnl_is_lead(_pnl_get("data")):
+        return set(_MON_UNITS), True
+    me = st.session_state.get("auth_user", "")
+    r = get_user(me) if me else None
+    if not r or str(r["active"]).upper() == "N":
+        return set(), False
+    own = _pnl_get("mon_owner")
+    own = json.loads(own["v"]) if own else {}
+    return {u for u in _MON_UNITS if me in own.get(u, [])}, False
+
+
+def _mon_amt(kind, r):
+    """한 줄의 비용(올린 금액 그대로, 부가세 환산 전)."""
+    z = lambda n: r.get(n) or 0
+    if kind == "uc":
+        return z("판매수수료") + z("자사부담쿠폰") + z("기타정산비용")
+    if kind == "ad":
+        return (r["실제금액"] if r.get("실제금액") is not None else z("월예산")) + z("환급조정")
+    return z("금액") if kind == "co" else z("광고비")
+
+
+def _mon_act(recs, year=2026):
+    """등록된 월 자료 → 손익표에 쓸 월별 값(부가세 제외). {"uc": {월: {매장코드: 줄}}, "ad": {월: {...}}, "co": {월: {손익 키: 금액}}}"""
+    out = {"uc": {}, "ad": {}, "co": {}}
+    for key, rec in recs.items():
+        p = key.split("|")
+        if p[1] == "pf" or not p[2].startswith(f"{year}-"):
+            continue
+        m = int(p[2][5:7])
+        if p[1] == "uc":
+            out["uc"][m] = {r["매장코드"]: {"set": (r.get("정산매출") or 0) / 1.1,
+                                        "fee": ((r.get("판매수수료") or 0) + (r.get("기타정산비용") or 0)) / 1.1,
+                                        "coup": (r.get("자사부담쿠폰") or 0) / 1.1} for r in rec["rows"]}
+        elif p[1] == "ad":
+            a = {"own": 0.0, "ext": 0.0, "bud": 0.0}
+            for r in rec["rows"]:
+                v = _mon_amt("ad", r) / 1.1
+                a["own" if r["매장코드"] == _PNL_OWN else "ext"] += v
+                if r.get("실제금액") is None and r.get("월예산"):
+                    a["bud"] += r["월예산"] / 1.1
+            out["ad"][m] = a
+        else:
+            r = rec["rows"][0]
+            out["co"].setdefault(m, {})[_MON_ACC[p[3]][0]] = r["금액"] / (1.1 if r["부가세"] == "포함" else 1.0)
+    return out
+
+
+def _mon_book(recs, ym):
+    """그 달의 입력 양식(xlsx). 이미 올린 달이면 올린 값, 아니면 최근 달의 매장·매체 목록만 채운다."""
+    import io
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.worksheet.datavalidation import DataValidation
+    font, fill = "맑은 고딕", {k: PatternFill("solid", fgColor=c) for k, c in (("h", "1D1D1F"), ("n", "FFF6D6"), ("t", "FFF6D6"), ("r", "F2F3F5"))}
+
+    def rows(kind):
+        if kind == "co":
+            return [{"연월": ym, "계정": a, "손익항목(참고)": v[1],
+                     **{n: x for n, x in (recs.get(f"mon|co|{ym}|{a}") or {"rows": [{}]})["rows"][0].items() if n in ("금액", "부가세", "비고")}}
+                    for a, v in _MON_ACC.items()]
+        if kind == "pf":
+            return [r for k in sorted(recs) if k.startswith(f"mon|pf|{ym}") for r in recs[k]["rows"]]
+        if f"mon|{kind}|{ym}" in recs:
+            return recs[f"mon|{kind}|{ym}"]["rows"]
+        old = sorted(k for k in recs if k.startswith(f"mon|{kind}|") and k < f"mon|{kind}|{ym}")
+        return [{"연월": ym, **{n: r.get(n) for n in ("매장코드", "매장명(참고)", "매체") if n in r}} for r in recs[old[-1]]["rows"]] if old else []
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for kind, title in _MON_SHEETS.items():
+        ws, cols, body = wb.create_sheet(title), _MON_COLS[kind], rows(kind)
+        for j, (n, w, t) in enumerate(cols, 1):
+            c = ws.cell(1, j, n)
+            c.font, c.fill = Font(name=font, bold=True, color="FFFFFF", size=10), fill["h"]
+            c.alignment = Alignment(horizontal="center", vertical="center")
+            ws.column_dimensions[c.column_letter].width = w
+            for i in range(2, len(body) + 2 + (40 if kind != "co" else 0)):
+                v = body[i - 2].get(n) if i - 2 < len(body) else None
+                c = ws.cell(i, j, v if v != "" else None)
+                if isinstance(v, str) and v.startswith("="):
+                    c.data_type = "s"
+                c.font = Font(name=font, size=10)
+                if t in fill:
+                    c.fill = fill[t]
+                if t == "n":
+                    c.number_format = "#,##0;[Red]-#,##0"
+        ws.freeze_panes = "A2"
+        opt = {"pf": ("G", "신규,리타겟팅,구분없음"), "co": ("E", "포함,제외")}.get(kind)
+        if opt:
+            dv = DataValidation(type="list", formula1=f'"{opt[1]}"', allow_blank=True)
+            ws.add_data_validation(dv)
+            dv.add(f"{opt[0]}2:{opt[0]}600")
+    ws = wb.create_sheet("작성방법")
+    ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 20, 100
+    for i, (a, b) in enumerate(_MON_GUIDE, 1):
+        ws.cell(i, 1, a).font = Font(name=font, bold=True, size=10)
+        ws.cell(i, 2, b).font = Font(name=font, size=10)
+        ws.cell(i, 2).alignment = Alignment(wrap_text=True, vertical="top")
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _mon_label(key):
+    p = key.split("|")
+    return {"co": lambda: f"{p[2]} 전사비용 {p[3]}", "pf": lambda: f"{p[2]}~{p[3][5:]} 광고성과 {p[4]} {p[5]}"}.get(
+        p[1], lambda: f"{p[2]} {_MON_SHEETS[p[1]]}")()
+
+
+def _mon_save(packs):
+    """묶음을 한 번에 저장(모두 저장되거나 모두 안 되거나)."""
+    import json
+    who, ts = st.session_state.get("auth_user", ""), now_kst().strftime(_TS_FMT)
+    with get_engine().begin() as conn:
+        for k, v in packs.items():
+            conn.execute(text('INSERT INTO "pnl_snapshot" ("k","v","who","updated_at") VALUES (:k,:v,:w,:t) '
+                              'ON CONFLICT ("k") DO UPDATE SET "v"=excluded."v","who"=excluded."who",'
+                              '"updated_at"=excluded."updated_at"'),
+                         {"k": k, "v": json.dumps(v, ensure_ascii=False), "w": who, "t": ts})
+
+
+def _mon_new_codes(packs):
+    """ERP 매출에 한 번도 없던 매장코드(오타 확인용)."""
+    try:
+        df = load_db()
+        known = set(df["매장코드"].astype(str).str.strip().str.upper().unique())
+    except Exception:
+        return []
+    return sorted({r["매장코드"] for k, v in packs.items() for r in v["rows"] if "매장코드" in r} - known - {"공용"})
+
+
+def _mon_status(recs, year):
+    """항목 × 월 등록 현황 표."""
+    def cell(unit, m):
+        ym = f"{year}-{m:02d}"
+        if unit in ("uc", "ad"):
+            rec = recs.get(f"mon|{unit}|{ym}")
+            if not rec:
+                return ""
+            n = sum(1 for r in rec["rows"] if r.get("실제금액") is None and r.get("월예산")) if unit == "ad" else 0
+            return f"예산 {n}줄 포함" if n else "✅"
+        if unit == "pf":
+            n = {tuple(k.split("|")[2:4]) for k in recs if k.startswith(f"mon|pf|{ym}")}
+            return f"{len(n)}주" if n else ""
+        acc = [a for a, v in _MON_ACC.items() if v[2] == unit]
+        n = sum(f"mon|co|{ym}|{a}" in recs for a in acc)
+        return "✅" if n == len(acc) else f"{n}/{len(acc)}" if n else ""
+    return pd.DataFrame([{"항목": "1)·2) 유통코스트" if u == "uc" else v.split(" (")[0].replace(" 시트", ""), **{f"{m}월": cell(u, m) for m in range(1, 13)}} for u, v in _MON_UNITS.items()])
+
+
+def _mon_owner_edit():
+    """팀장 전용: 항목별 담당자 지정."""
+    import json
+    own = _pnl_get("mon_owner")
+    own = json.loads(own["v"]) if own else {}
+    users = {u["username"]: u["display_name"] or u["username"] for u in list_users() if str(u["active"]).upper() != "N"}
+    with st.expander("👤 항목별 담당자 지정 (팀장 전용)", expanded=not own):
+        st.caption("지정한 사람만 그 항목을 올릴 수 있어요. 지정하기 전에는 팀장님만 올릴 수 있어요.")
+        with st.form("mon_owner_f", border=False):
+            cs = st.columns(3)
+            new = {u: cs[i % 3].multiselect(t, list(users), default=[x for x in own.get(u, []) if x in users],
+                                           format_func=lambda x: users[x], placeholder="담당자 선택", key=f"mon_own_{u}")
+                   for i, (u, t) in enumerate(_MON_UNITS.items())}
+            if st.form_submit_button("담당자 저장"):
+                if not _pnl_is_lead(_pnl_get("data")):
+                    st.error("팀장만 담당자를 지정할 수 있어요.")
+                else:
+                    _pnl_put("mon_owner", json.dumps(new, ensure_ascii=False))
+                    st.success("담당자를 저장했어요.")
+
+
+def _mon_upload_box(recs, mine):
+    ver = st.session_state.setdefault("mon_ver", 0)
+    up = st.file_uploader("월 자료 엑셀 (xlsx). 여러 달이 한 파일에 있어도 되고, 내 시트만 채워도 돼요.", type=["xlsx"], key=f"mon_up_{ver}")
+    if up is None:
+        return
+    if up.size > 5_000_000:
+        st.error("파일이 5MB보다 커요. 월 자료 양식 파일이 맞는지 확인해 주세요.")
+        return
+    try:
+        packs, errs, info = _mon_parse(up.getvalue(), now_kst().strftime("%Y-%m"))
+    except ValueError as ex:
+        st.error(str(ex))
+        return
+    for kind, bad in errs.items():
+        st.error(f"**{_MON_SHEETS[kind]} 시트는 저장하지 않아요.** 아래를 고쳐서 다시 올려 주세요.\n\n"
+                 + "\n".join(f"- {b}" for b in bad[:10]) + (f"\n- 그 밖에 {len(bad) - 10}건" if len(bad) > 10 else ""))
+    no = [k for k in packs if _mon_unit(k) not in mine]
+    if no:
+        st.warning("담당이 아닌 항목은 저장하지 않아요: " + ", ".join(sorted({_MON_UNITS[_mon_unit(k)] for k in no})))
+        packs = {k: v for k, v in packs.items() if k not in no}
+    if info:
+        st.caption(" ".join(info))
+    if not packs:
+        if not errs and not no:
+            st.info("채운 줄이 없어서 저장할 내용이 없어요.")
+        return
+    odd = _mon_new_codes(packs)
+    if odd:
+        st.warning(f"ERP 매출에 없는 매장코드가 있어요: {', '.join(odd)}. 오타가 아닌지 확인해 주세요. 맞으면 그대로 저장해도 돼요.")
+    zero = [f"{r['연월']} {r['매장명(참고)'] or r['매장코드']}" for k, v in sorted(packs.items()) if k.startswith("mon|uc|")
+            for r in v["rows"] if (r.get("정산매출") or 0) >= 1_000_000 and (r.get("판매수수료") or 0) <= 0]
+    if zero:
+        st.warning(f"매출은 있는데 판매수수료가 0 이하인 줄이 {len(zero)}개 있어요: {', '.join(zero[:12])}{' 등' if len(zero) > 12 else ''}. "
+                   "정산서가 맞는지 확인해 주세요. 맞으면 그대로 저장해도 돼요.")
+    tab = []
+    for k in sorted(packs):
+        kind, new, old = k.split("|")[1], packs[k]["rows"], recs.get(k)
+        tab.append({"올릴 자료": _mon_label(k), "줄": len(new), "비용 합계(원)": sum(_mon_amt(kind, r) for r in new),
+                    "지금 등록된 줄": len(old["rows"]) if old else None,
+                    "지금 등록된 합계(원)": sum(_mon_amt(kind, r) for r in old["rows"]) if old else None,
+                    "": "" if not old else "같은 내용" if old["rows"] == new else "새 값으로 바뀜"})
+    st.dataframe(pd.DataFrame(tab).style.format("{:,.0f}", subset=["줄", "비용 합계(원)", "지금 등록된 줄", "지금 등록된 합계(원)"], na_rep="–"),
+                 hide_index=True, use_container_width=True)
+    st.caption("유통코스트 합계는 판매수수료, 자사부담쿠폰, 기타정산비용을 더한 값이에요. 배송비와 몰물류비는 저장하지만 손익 합계에는 넣지 않아요.")
+    if st.button(f"이 {len(packs)}건 저장하기", type="primary", key="mon_save"):
+        ok, _ = _mon_units_of_me()   # 저장 직전에 권한을 다시 확인
+        if any(_mon_unit(k) not in ok for k in packs):
+            st.error("담당자 지정이 바뀌었어요. 새로고침한 뒤 다시 올려 주세요.")
+            return
+        _mon_save(packs)
+        st.session_state["mon_flash"] = f"{len(packs)}건을 저장했어요. 손익·BEP 시뮬레이터에 바로 반영돼요."
+        st.session_state["mon_ver"] = ver + 1
+        st.rerun()
+
+
+def render_mon_upload():
+    """📥 월 자료 등록 메뉴."""
+    st.subheader("📥 월 자료 등록")
+    st.caption("비용 자료를 한 달에 엑셀 한 파일로 올려요. 올린 항목은 손익계산서에서 추정값 대신 쓰여요.")
+    try:
+        _pnl_ensure_table()
+        recs = _mon_load()
+        mine, lead = _mon_units_of_me()
+    except Exception as ex:
+        st.error("월 자료를 불러오지 못했어요. 새로고침해도 같으면 아래 내용을 관리자에게 전달해 주세요.")
+        st.caption(type(ex).__name__)
+        return
+    box = st.container()   # 자리를 늘 비워 둬야 안내가 사라질 때 아래 접힌 칸이 다시 닫히지 않는다
+    if st.session_state.get("mon_flash"):
+        box.success(st.session_state.pop("mon_flash"))
+    if lead:
+        _mon_owner_edit()
+    st.markdown("##### 1. 양식 받기")
+    now = now_kst()
+    yms = [f"{y}-{m:02d}" for y in range(now.year, 2025, -1) for m in range(12, 0, -1) if (y, m) <= (now.year, now.month)]
+    c1, c2 = st.columns([1, 3], vertical_alignment="bottom")
+    ym = c1.selectbox("연월", yms, index=min(1, len(yms) - 1) if now.day < 20 else 0, key="mon_ym")
+    c2.download_button(f"⬇ {ym} 양식 받기", _mon_book(recs, ym), file_name=f"월자료_{ym}.xlsx", key="mon_dl",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.caption("최근에 올린 달의 매장과 매체 이름이 미리 들어 있어요. 이미 올린 달을 고르면 올린 값이 그대로 담겨서, 고쳐서 다시 올릴 수 있어요.")
+    st.markdown("##### 2. 채운 파일 올리기")
+    if mine:
+        if not lead:
+            st.caption("내 담당: " + ", ".join(_MON_UNITS[u] for u in _MON_UNITS if u in mine))
+        _mon_upload_box(recs, mine)
+    else:
+        st.info("아직 담당 항목이 없어요. 팀장님이 담당자로 지정하면 올릴 수 있어요.")
+    st.markdown("##### 3. 등록 현황")
+    years = sorted({k.split("|")[2][:4] for k in recs} | {"2026"}, reverse=True)
+    yr = st.selectbox("연도", years, key="mon_yr") if len(years) > 1 else years[0]
+    st.dataframe(_mon_status(recs, yr), hide_index=True, use_container_width=True)
+    st.caption(f"{yr}년 기준이에요. 빈 칸은 아직 안 올린 달이고, 손익계산서에서는 추정값을 써요. \"예산 포함\"은 실제금액이 비어 월예산으로 계산하는 줄이 있다는 뜻이에요.")
+    if recs:
+        last = max(recs.values(), key=lambda r: r["updated_at"] or "")
+        name = (get_user(last["who"]) or {}).get("display_name") or last["who"]
+        st.caption(f"마지막 등록: {last['updated_at']} · {name}")
+    can = sorted((k for k in recs if _mon_unit(k) in mine), reverse=True)
+    if can:
+        with st.expander("🗑️ 잘못 올린 자료 지우기"):
+            st.caption("값만 고칠 때는 지우지 않고 다시 올리면 돼요. 달을 잘못 넣었을 때만 써 주세요. 지운 자료는 되돌릴 수 없어요.")
+            pick = st.selectbox("지울 자료", can, index=None, format_func=_mon_label, placeholder="선택", key="mon_del_k")
+            sure = st.checkbox("이 자료를 지울게요", key="mon_del_ok")
+            if st.button("지우기", disabled=not (pick and sure), key="mon_del") and _mon_unit(pick) in _mon_units_of_me()[0]:
+                with get_engine().begin() as conn:
+                    conn.execute(text('DELETE FROM "pnl_snapshot" WHERE "k"=:k'), {"k": pick})
+                st.session_state["mon_flash"] = f"{_mon_label(pick)} 자료를 지웠어요."
+                for k in ("mon_del_k", "mon_del_ok"):
+                    st.session_state.pop(k, None)
+                st.rerun()
 
 
 # ==============================================================================
@@ -17955,6 +18531,9 @@ def main():
         return
     if menu == MENU_PNL:    # 261223: 비용·목표는 손익 스냅샷, 매출은 안에서 load_db()로 읽음
         render_pnl_sim()
+        return
+    if menu == MENU_MON:    # 261228: 비용 월 자료 올리기(매출 DB와 무관)
+        render_mon_upload()
         return
     if menu in MOCK_MENUS:  # 항목80(261225): 손익·광고 목업(매출 DB와 무관)
         render_mock(menu)
