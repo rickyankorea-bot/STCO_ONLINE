@@ -3781,7 +3781,11 @@ _CATMIX_BLUE = "background-color:#bbdefb;font-weight:600"    # ③ 복종 비중
 _CATMIX_MGR_BG = "#d6f0fa"    # 수정2: 매장담당별 합계 행 — 유통별 세부분석의 담당자별 TOTAL과 동일 색
 
 
-def _catmix_legend_html(metric):
+def _cm_toggle_mgr():
+    st.session_state["cm_hide_mgr"] = not st.session_state.get("cm_hide_mgr", False)
+
+
+def _catmix_legend_html(metric, has_mgr=True):
     """항목82(261228, 중태님): 표 제목 아래 색 범례 — 색은 표에 칠하는 상수를 그대로 써서 항상 같다."""
     items = [(_CATMIX_GREEN, "녹색", f"그 복종의 <b>{metric}</b>이 {'많은' if metric == '판매수량' else '큰'} 상위 5개 매장"),
              (_CATMIX_RED, "분홍색", "그 복종의 <b>판매비중(%)</b>이 높은 상위 5개 매장"),
@@ -3793,7 +3797,7 @@ def _catmix_legend_html(metric):
         for css, name, txt in items)
     return ("<div style='display:flex;flex-wrap:wrap;align-items:center;row-gap:4px;margin:0 0 8px;"
             f"font-size:0.85rem;color:#333;'>{chips}"
-            "<span style='color:#888;'>※ 온라인통합몰·담당별 합계 행은 순위에서 제외</span></div>")
+            f"<span style='color:#888;'>※ 온라인통합몰{'·담당별 합계 행' if has_mgr else ''}은 순위에서 제외</span></div>")
 
 
 def _catmix_style(disp, num, sd_label, amt_cols, pct_cols, mgr_labels=None, n_meta=3):
@@ -4522,11 +4526,24 @@ def render_category_mix(df):
     for c in pct_cols:
         disp[c] = num[c].map(lambda v: f"{v:.1f}%")
 
-    h1, h2, h2g = st.columns([3.4, 1, 1])
+    # 항목83(261228, 중태님): 팀원별(담당별) 합계 행 숨기기/보기 — 두 표와 각 엑셀에 함께 적용.
+    #   계산은 그대로 두고 보여줄 행만 거른다(색 순위는 원래 담당별 합계를 제외하고 매겨서 변하지 않음).
+    _hide_mgr = bool(mgr_labels) and bool(st.session_state.get("cm_hide_mgr", False))
+    _num1, _mgr_vis = num, mgr_labels
+    if _hide_mgr:
+        _keep = ~num.index.isin(mgr_labels)
+        disp, _num1, _mgr_vis = disp[_keep], num[_keep], []
+    if mgr_labels:
+        h1, hb, h2, h2g = st.columns([3.7, 1.15, 0.75, 1.05])
+        hb.button("👥 팀원별 합계 보기" if _hide_mgr else "🏬 매장별만 보기", key="cm_mgr_btn",
+                  on_click=_cm_toggle_mgr, use_container_width=True,
+                  help="위쪽 팀원별(담당별) 합계 행을 숨기거나 다시 보여줘요. 아래 전년대비 표와 엑셀에도 함께 적용돼요.")
+    else:
+        h1, h2, h2g = st.columns([3.4, 1, 1])
     h1.markdown(f"### 매장별 복종({level}) 판매비중 · {metric} 기준{_note}", unsafe_allow_html=True)
-    h2.download_button("⬇ 엑셀", _catmix_excel_bytes(disp, sd_label, amt_cols, pct_cols, num,
+    h2.download_button("⬇ 엑셀", _catmix_excel_bytes(disp, sd_label, amt_cols, pct_cols, _num1,
                                                        sheet=f"복종별판매비중_{level}_{metric}",
-                                                       mgr_labels=mgr_labels, n_meta=n_meta),
+                                                       mgr_labels=_mgr_vis, n_meta=n_meta),
                        file_name=f"복종별판매비중_{level}_{metric}_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
                        key="cm_dl", use_container_width=True)
     # [수정8, 2026-08-09] 매장별 가이드(시트3 v2 이관) — 표1과 같은 조회조건(shown/piv/store_tot)을
@@ -4539,13 +4556,14 @@ def render_category_mix(df):
                            key="cm_guide_dl", use_container_width=True)
     else:
         h2g.caption("매장별 가이드는 판매금액 기준에서 내려받을 수 있어요.")
-    st.markdown(_catmix_legend_html(metric), unsafe_allow_html=True)   # 항목82: 색 범례
-    sty = _catmix_style(disp, num, sd_label, amt_cols, pct_cols, mgr_labels=mgr_labels, n_meta=n_meta)
+    st.markdown(_catmix_legend_html(metric, bool(_mgr_vis)), unsafe_allow_html=True)   # 항목82: 색 범례
+    sty = _catmix_style(disp, _num1, sd_label, amt_cols, pct_cols, mgr_labels=_mgr_vis, n_meta=n_meta)
     render_styled_table(sty)
     _mgr_note = (f" · 하늘색 = 매장담당별 합계 {len(mgr_sum_tot)}명"
                  + (" + 담당 미지정 합계" if _has_unassigned else "")
                  + "(담당 매장 전체 합 — 100만원 미만 매장도 포함) → 하늘색 행을 모두 더하면 G.TOTAL과 같아요"
-                 if mgr_labels else " · 매장 기준정보(담당자)가 없어 매장담당별 합계는 표시되지 않았어요")
+                 if _mgr_vis else " · 팀원별 합계는 숨김 상태예요(위 '👥 팀원별 합계 보기'로 다시 표시)" if _hide_mgr
+                 else " · 매장 기준정보(담당자)가 없어 매장담당별 합계는 표시되지 않았어요")
     st.caption(f"※ 매장 {len(shown)}개 표시(기간 합계매출 100만원 미만 {hidden_n}개 매장은 총계엔 "
                "포함되지만 목록에서는 제외) · 순위=표시된 매장 안에서 매출 큰 순 · "
                "복종 열은 총매출 큰 순으로 정렬돼요" + _mgr_note + ".")
@@ -4572,7 +4590,7 @@ def render_category_mix(df):
     py2, cy2 = (cy - 1) % 100, cy % 100
 
     h3, h4 = st.columns([4, 1])
-    h3.markdown(f"### 담당별 전년대비 복종 비중 변화 (전년 동기간 비교 · {metric} 기준){_note}", unsafe_allow_html=True)
+    h3.markdown(f"### {'매장별' if _hide_mgr else '담당별'} 전년대비 복종 비중 변화 (전년 동기간 비교 · {metric} 기준){_note}", unsafe_allow_html=True)
     # 항목37(261011, 중태님): 올해 처음 생긴 브랜드 등 전년 동기간 데이터가 없어도 표를 멈추지 않고
     # 전년 숫자를 모두 0으로 채워 올해 데이터만 보여준다(ㄴ증감은 '(신규)'로 표시).
     _prev_empty = prev_base.empty
@@ -4649,6 +4667,8 @@ def render_category_mix(df):
     rows2, index2, sign_rows2 = [], [], []
     gt_labels2, sd_labels2, mgr_labels2 = [], [], []
     for lbl in num.index:
+        if _hide_mgr and lbl in mgr_labels:     # 항목83: 팀원별 합계 숨김
+            continue
         cur_r, prev_r = num.loc[lbl], prev_num.loc[lbl]
         py_lbl, cy_lbl = f"{py2} {lbl}", f"{cy2} {lbl}"
         rows2.append(_fmt_row2(prev_r)); index2.append(py_lbl); sign_rows2.append({})
@@ -4671,7 +4691,7 @@ def render_category_mix(df):
         "⬇ 엑셀",
         _catmix_yoy_excel_bytes(disp2, sign2, gt_labels2, sd_labels2, mgr_labels2, amt_cols, pct_cols,
                                  sheet=f"복종비중YoY_{level}_{metric}", n_meta=n_meta),
-        file_name=f"담당별_전년대비_복종비중변화_{level}_{metric}_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
+        file_name=f"{'매장별' if _hide_mgr else '담당별'}_전년대비_복종비중변화_{level}_{metric}_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
         key="cm_yoy_dl", use_container_width=True)
     sty2 = _catmix_yoy_style(disp2, sign2, gt_labels2, sd_labels2, mgr_labels2, amt_cols, pct_cols,
                               n_meta=n_meta)
