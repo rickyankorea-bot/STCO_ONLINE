@@ -5567,7 +5567,8 @@ def weekly_excel_bytes(rows, bm, by, asof, cy, py, m_start=None):
     buf = io.BytesIO(); wb.save(buf); return buf.getvalue()
 
 
-def _wk_style_table(bm, by, idx, cy, py, click_ns=None, period=None, mon_label=None):
+def _wk_style_table(bm, by, idx, cy, py, click_ns=None, period=None, mon_label=None,
+                    show_diff=False):
     """주간보고 프레임(당월+누계 · 동일 컬럼)으로 (bm,by,idx)를 스타일 표로 변환. 메인표·담당별표 공용.
 
     반환: (Styler, 표시용 DataFrame) — 표시용 DF는 엑셀 다운로드(룰11)에 사용.
@@ -5584,6 +5585,9 @@ def _wk_style_table(bm, by, idx, cy, py, click_ns=None, period=None, mon_label=N
 
     mon_label(항목29 · 261006): 첫 블록 헤더 문구. None(기본값)이면 기존 "당월 실적", 조회기간이
     여러 달에 걸칠 때 호출부가 "조회기간"을 넘긴다. 컬럼 구성·계산은 동일하고 헤더 문구만 바뀐다.
+
+    show_diff(항목85 · 261228): True면 두 블록의 증감율 앞에 '증감액'(올해−전년) 컬럼을 넣는다(드릴다운용).
+    None/False(기본값)면 메인 표·담당별 표처럼 기존 컬럼 그대로.
     """
     MON, YTD = (mon_label or WK_MON), WK_YTD
     sy, sc = str(py)[-2:], str(cy)[-2:]   # 룰2: 연도 2자리
@@ -5593,6 +5597,9 @@ def _wk_style_table(bm, by, idx, cy, py, click_ns=None, period=None, mon_label=N
     ycols = [(YTD, f"{sy}실판가"), (YTD, f"{sc}실판가"), (YTD, "증감율"), (YTD, "비중"),
              (YTD, "사업계획"), (YTD, "진도율"),
              (YTD, f"{sy}판가율"), (YTD, f"{sc}판가율"), (YTD, "편차")]
+    if show_diff:   # 항목85
+        mcols.insert(2, (MON, "증감액"))
+        ycols.insert(2, (YTD, "증감액"))
     # 항목26(260828): 표시 기간 필터 — 한 블록만 고르면 그 블록 컬럼만 남긴다
     use_m = period != YTD
     use_y = period != WK_MON   # period 값은 화면 라벨(mon_label)과 무관하게 내부 상수 기준 (항목29)
@@ -5607,6 +5614,8 @@ def _wk_style_table(bm, by, idx, cy, py, click_ns=None, period=None, mon_label=N
             return r["py실판가"] if sub.startswith(sy) else r["cy실판가"]
         if "판가율" in sub:
             return r["py판가율"] if sub.startswith(sy) else r["cy판가율"]
+        if sub == "증감액":   # 항목85
+            return r["cy실판가"] - r["py실판가"]
         if sub in ("사업계획", "진도율"):
             return r.get(sub)
         return r[sub]
@@ -5619,7 +5628,7 @@ def _wk_style_table(bm, by, idx, cy, py, click_ns=None, period=None, mon_label=N
         disp[col] = [_wk_fmt(col[0], col[1], v) for v in D[col]]
 
     def _color(col):
-        if col[1] not in ("증감율", "편차"):
+        if col[1] not in ("증감액", "증감율", "편차"):
             return ["" for _ in D[col]]
         return ["color:#c62828;font-weight:600" if (pd.notnull(v) and v < 0)
                 else ("color:#1f8a4c;font-weight:600" if (pd.notnull(v) and v > 0) else "") for v in D[col]]
@@ -5641,7 +5650,7 @@ def _wk_style_table(bm, by, idx, cy, py, click_ns=None, period=None, mon_label=N
             ]
     sty = sdisp.style
     for col in D.columns:
-        if col[1] in ("증감율", "편차"):
+        if col[1] in ("증감액", "증감율", "편차"):
             sty = sty.apply(lambda s, c=col: _color(c), subset=pd.IndexSlice[:, [col]])
     sty = sty.set_properties(**{"text-align": "right"})
     if use_m and use_y:   # 룰12: 당월/누계 경계선 — 두 블록이 다 보일 때만 (항목26)
@@ -6227,9 +6236,9 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
     ycols = [(YTD, f"{sy}실판가"), (YTD, f"{sc}실판가"), (YTD, "증감율"), (YTD, "비중"),
              (YTD, "사업계획"), (YTD, "진도율"),
              (YTD, f"{sy}판가율"), (YTD, f"{sc}판가율"), (YTD, "편차")]
-    if big_title:   # 항목84(261228, 중태님): 드릴다운1 매장별 — 26실판가와 증감율 사이에 '증감액'(올해−전년)
-        mcols.insert(2, (MON, "증감액"))
-        ycols.insert(2, (YTD, "증감액"))
+    # 항목84·85(261228, 중태님): 26실판가와 증감율 사이에 '증감액'(올해−전년) — 드릴다운 1·2 공통
+    mcols.insert(2, (MON, "증감액"))
+    ycols.insert(2, (YTD, "증감액"))
     # 항목26(260828): 표시 기간 필터 — 한 블록만 고르면 그 블록 컬럼만 남긴다
     use_m = period != YTD
     use_y = period != WK_MON   # period 값은 화면 라벨(mon_label)과 무관하게 내부 상수 기준 (항목29)
@@ -6380,7 +6389,7 @@ def render_weekly_item_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, 
     bm = _wk_block(cm, pm, rows)
     by = _wk_block(cyd, pyd, rows)
     sty, disp = _wk_style_table(bm, by, [k for k, _ in rows], cy, py, click_ns=click_ns, period=period,
-                                mon_label=mon_label)
+                                mon_label=mon_label, show_diff=True)   # 항목85: 증감액
     if click_ns:
         # 링크 스타일 + 숨은 버튼 감추기 CSS를 표보다 먼저 내보낸다(버튼이 잠깐 보였다 사라지는 것 방지).
         # 항목26: 타이틀 줄보다도 먼저 내보낸다 — 타이틀과 표 사이에 끼면 빈 세로 여백이 생긴다.
@@ -6398,7 +6407,7 @@ def render_weekly_item_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, 
         i1.markdown(f"##### 🔍 {label} · 아이템그룹별 상세  {_sub}{_NOTE_FLOAT}", unsafe_allow_html=True)
     else:
         i1.markdown(f"**🔍 {label} · 아이템그룹별 상세**  {_sub}{_NOTE_FLOAT}", unsafe_allow_html=True)
-    _nm = sum(1 for c in disp.columns if c[0] == _mon)   # 당월(조회기간) 블록 컬럼 수(7)
+    _nm = sum(1 for c in disp.columns if c[0] == _mon)   # 당월(조회기간) 블록 컬럼 수(8 · 항목85 증감액 포함)
     _ny = sum(1 for c in disp.columns if c[0] == WK_YTD)
     i2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"{label} 아이템",
                                                   first_block_cols=_nm if (_nm and _ny) else None),
