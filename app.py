@@ -3781,6 +3781,21 @@ _CATMIX_BLUE = "background-color:#bbdefb;font-weight:600"    # ③ 복종 비중
 _CATMIX_MGR_BG = "#d6f0fa"    # 수정2: 매장담당별 합계 행 — 유통별 세부분석의 담당자별 TOTAL과 동일 색
 
 
+def _catmix_legend_html(metric):
+    """항목82(261228, 중태님): 표 제목 아래 색 범례 — 색은 표에 칠하는 상수를 그대로 써서 항상 같다."""
+    items = [(_CATMIX_GREEN, "녹색", f"그 복종의 <b>{metric}</b>이 {'많은' if metric == '판매수량' else '큰'} 상위 5개 매장"),
+             (_CATMIX_RED, "분홍색", "그 복종의 <b>판매비중(%)</b>이 높은 상위 5개 매장"),
+             (_CATMIX_BLUE, "하늘색", "그 복종의 <b>판매비중(%)</b>이 낮은 하위 5개 매장")]
+    chips = "".join(
+        "<span style='display:inline-flex;align-items:center;margin-right:20px;'>"
+        f"<span style='{css};display:inline-block;width:26px;height:15px;border:1px solid #c9c9ce;"
+        f"border-radius:3px;margin-right:7px;'></span><span><b>{name}</b> = {txt}</span></span>"
+        for css, name, txt in items)
+    return ("<div style='display:flex;flex-wrap:wrap;align-items:center;row-gap:4px;margin:0 0 8px;"
+            f"font-size:0.85rem;color:#333;'>{chips}"
+            "<span style='color:#888;'>※ 온라인통합몰·담당별 합계 행은 순위에서 제외</span></div>")
+
+
 def _catmix_style(disp, num, sd_label, amt_cols, pct_cols, mgr_labels=None, n_meta=3):
     """복종별 판매비중 표 전용 Styler — 아이템별 top5(녹색)·복종비중 상하위5(빨강/파랑)·SD065(주황)·
     매장담당별 합계(하늘색, 수정2) · 복종 사이 진한 회색 구분선(수정3).
@@ -4524,6 +4539,7 @@ def render_category_mix(df):
                            key="cm_guide_dl", use_container_width=True)
     else:
         h2g.caption("매장별 가이드는 판매금액 기준에서 내려받을 수 있어요.")
+    st.markdown(_catmix_legend_html(metric), unsafe_allow_html=True)   # 항목82: 색 범례
     sty = _catmix_style(disp, num, sd_label, amt_cols, pct_cols, mgr_labels=mgr_labels, n_meta=n_meta)
     render_styled_table(sty)
     _mgr_note = (f" · 하늘색 = 매장담당별 합계 {len(mgr_sum_tot)}명"
