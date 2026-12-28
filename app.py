@@ -973,7 +973,7 @@ _XL_DELTA_SUBS = ("증감율", "증감", "증감액", "편차", "추세 기울�
 
 
 def styled_excel_bytes(disp, sheet="표", first_block_cols=None, extra_row_labels=None,
-                       extra_row_fill="D6F0FA", first_row_total=True):
+                       extra_row_fill="D6F0FA", first_row_total=True, cond=None):
     """표시용(포맷 문자열) DataFrame을 화면 서식 그대로 엑셀로 변환 (룰13).
 
     화면과 동일: 헤더 회색+볼드, 구분(인덱스) 연회색, 첫 행 노란 강조(G.TOTAL),
@@ -983,12 +983,15 @@ def styled_excel_bytes(disp, sheet="표", first_block_cols=None, extra_row_label
     (예: 유통채널별 표의 '담당자별 TOTAL' 행 — 화면(perf_table)과 동일 색).
     first_row_total(260831 추가)=False면 첫 행 노란 강조(룰6)를 끈다 — 첫 행이 G.TOTAL/합계가
     아닌 표(예: 채널별 추세 분석 — 첫 행이 그냥 1위 매장)용. 기존 호출부는 전부 기본값 유지.
+    cond(항목86 · 261228)=[(이름, 내용), ...]이면 표 위에 조회 조건을 한 줄씩 적고 한 줄 띄운 뒤 표를 시작한다.
+    None(기본값)이면 기존처럼 1행부터 표.
     """
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
     from openpyxl.utils import get_column_letter
     buf = io.BytesIO()
+    top = (len(cond) + 1) if cond else 0              # 항목86: 조회 조건 줄 수 + 빈 줄 1
     with pd.ExcelWriter(buf, engine="openpyxl") as w:
-        disp.to_excel(w, sheet_name=_safe_name(sheet)[:28] or "표")
+        disp.to_excel(w, sheet_name=_safe_name(sheet)[:28] or "표", startrow=top)
         ws = w.book.worksheets[0]
         n_idx = disp.index.nlevels
         n_rows = len(disp)
@@ -1007,7 +1010,7 @@ def styled_excel_bytes(disp, sheet="표", first_block_cols=None, extra_row_label
         subs = [c[-1] if isinstance(c, tuple) else str(c) for c in disp.columns]
 
         # 1) 헤더 영역 (병합 셀 포함 전체)
-        for r in range(1, data_start):
+        for r in range(top + 1, data_start):
             for k in range(1, ws.max_column + 1):
                 cell = ws.cell(r, k)
                 cell.fill = head_fill
@@ -1044,13 +1047,18 @@ def styled_excel_bytes(disp, sheet="표", first_block_cols=None, extra_row_label
                 elif bold:
                     c.font = Font(bold=True, color="111111")
         # 3) 테두리 (경계 컬럼은 왼쪽 두꺼운 선 — 룰12) + 컬럼 폭
-        for r in range(1, ws.max_row + 1):
+        for r in range(top + 1, ws.max_row + 1):
             for k in range(1, ws.max_column + 1):
                 ws.cell(r, k).border = Border(
                     left=(thick if (bcol and k == bcol) else thin),
                     right=thin, top=thin, bottom=thin)
         for k in range(1, ws.max_column + 1):
             ws.column_dimensions[get_column_letter(k)].width = 14 if k <= n_idx else 10.5
+        # 4) 항목86: 맨 위 조회 조건 — A열 이름(볼드) · B열 내용(오른쪽 빈칸으로 이어서 보임)
+        for r, (nm, txt) in enumerate(cond or [], start=1):
+            a, b = ws.cell(r, 1, str(nm)), ws.cell(r, 2, str(txt))
+            a.font, b.font = Font(bold=True, color="111111"), Font(color="333333")
+            a.alignment = b.alignment = Alignment(horizontal="left", vertical="center")
     return buf.getvalue()
 
 
@@ -1076,10 +1084,10 @@ def _safe_name(s):
     return s.strip()
 
 
-def table_excel_bytes(disp, sheet="표", first_block_cols=None):
+def table_excel_bytes(disp, sheet="표", first_block_cols=None, cond=None):
     """화면 표시용(포맷된) DataFrame을 엑셀로 변환 — 일반 표 공용 다운로드(룰11).
     룰13: 화면 서식(색·볼드·정렬·테두리·블록 경계선) 그대로 반영."""
-    return styled_excel_bytes(disp, sheet, first_block_cols)
+    return styled_excel_bytes(disp, sheet, first_block_cols, cond=cond)   # cond = 항목86 조회 조건
 
 
 def _money_note():
@@ -5386,6 +5394,32 @@ _AGE_BUCKET_DEFS = [
 WK_DIM_OPTS = ["아이템", "매장별"]
 
 
+def _wk_xl_cond(m_start, asof, dmax, mon_label, brands, ages, seasons):
+    """항목86(261228, 중태님): 주간현황 엑셀 맨 위에 적을 공통 조회 조건 [(이름, 내용), ...]."""
+    y0 = asof.replace(month=1, day=1)
+
+    def _rng(a, b):
+        one = pd.DateOffset(years=1)
+        return f"{a.date()} ~ {b.date()} (전년 {(a - one).date()} ~ {(b - one).date()})"
+
+    def _t(v):
+        return "·".join(map(str, v)) if v else "전체"
+    out = [(mon_label, _rng(m_start, asof)), (WK_YTD, _rng(y0, asof))]
+    if asof > pd.Timestamp(dmax):
+        out.append(("매출 업로드", f"{pd.Timestamp(dmax).date()}까지 (올해 실적은 이 날짜까지 집계)"))
+    out.append(("상단 필터", f"브랜드: {_t(brands)} / 연차: {_t(ages)} / 시즌: {_t(seasons)}"))
+    return out
+
+
+def _wk_xl_cond_full(base, title, period=None, mon_label=None, extra=()):
+    """공통 조건 + 표별 조건. 한 기간만 표시 중이면 표에 없는 기간 줄은 뺀다."""
+    if base is None:
+        return None
+    drop = {WK_MON: WK_YTD, WK_YTD: (mon_label or WK_MON)}.get(period)
+    return ([("표", f"주간현황 분석 - {title}")] + [c for c in base if c[0] != drop]
+            + list(extra) + [("금액 단위", "백만원 / VAT+")])
+
+
 def _wk_metrics(cur_sub, prev_sub, total_c):
     r26 = float(cur_sub["_매출액"].sum()); r25 = float(prev_sub["_매출액"].sum())
     o26 = float(cur_sub["_최초가매출"].sum()); o25 = float(prev_sub["_최초가매출"].sum())
@@ -6143,9 +6177,29 @@ def _wk_daily_popup(ctx, mask, codes, title, caption, key_prefix, on_dismiss=Non
     _popup()
 
 
+# 항목87(261228, 중태님): 드릴다운1 매장별 — 조회기간 블록의 이 4개 제목을 누르면 큰 순 정렬, 다시 누르면 기본 순서.
+#   (지표 키, 화면 이름을 만드는 함수) — 제목 클릭은 숫자 클릭과 같은 브리지(숨은 버튼)를 쓴다.
+_WK_SORTS = [("증감액", lambda sy, sc: "증감액"), ("증감율", lambda sy, sc: "증감율"),
+             ("py판가율", lambda sy, sc: f"{sy}판가율"), ("cy판가율", lambda sy, sc: f"{sc}판가율")]
+_WK_SORT_CSS = ("<style>span.wk-pnclick.wk-sort{color:#1d1d1f !important;border-bottom:none !important;"
+                "white-space:nowrap;}span.wk-pnclick.wk-sort:hover{color:#0071e3 !important;}"
+                "span.wk-pnclick.wk-sort.on{color:#0071e3 !important;}"
+                "span.wk-sort i{font-style:normal;font-size:0.68rem;margin-left:2px;color:#a1a1a6;}"
+                "span.wk-sort.on i{color:#0071e3;}</style>")
+
+
+def _wk_sort_toggle(state_key, sort_key):
+    """같은 제목을 다시 누르면 기본 순서로 돌아간다."""
+    if st.session_state.get(state_key) == sort_key:
+        st.session_state.pop(state_key, None)
+    else:
+        st.session_state[state_key] = sort_key
+
+
 def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, show_plan=True,
                             period=None, big_title=False, mon_label=None, merge_coupang=False,
-                            merge_naver=False, click_ns=None, daily_ctx=None, merge_musinsa=False):
+                            merge_naver=False, click_ns=None, daily_ctx=None, merge_musinsa=False, xl_cond=None,
+                            sort_ns=None):
     """선택한 그룹(유통 또는 담당자)의 매장별 상세표 — 주간보고와 동일 형식(당월+누계). 비중=해당 그룹 내.
 
     period·big_title(항목26 · 260828): 드릴다운1 전용 — period("당월 실적"/"연간누계")면 그 블록만
@@ -6159,7 +6213,9 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
     click_ns·daily_ctx(항목53 · 261109): 둘 다 주면 조회기간(당월) 블록의 **25·26실판가 숫자를 클릭**했을 때
     그 매장(합계 행이면 선택 조건 전체)의 조회기간 일별 매출을 '일별 매출 추세' 메뉴와 같은 표·그래프로 팝업.
     daily_ctx = {"src": 조건이 걸린 전체 거래행을 돌려주는 함수, "start", "end", "dmin", "dmax"}.
-    None(기본값)이면 클릭 기능 없이 기존과 100% 동일."""
+    None(기본값)이면 클릭 기능 없이 기존과 100% 동일.
+
+    sort_ns(항목87 · 261228): 문자열을 주면 조회기간 블록의 증감액·증감율·25/26판가율 제목 클릭 정렬을 켠다."""
     cm, pm = cur_m[mask(cur_m)], prev_m[mask(prev_m)]
     cyd, pyd = cur_y[mask(cur_y)], prev_y[mask(prev_y)]
     if cm.empty and cyd.empty and pm.empty and pyd.empty:
@@ -6209,6 +6265,9 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
         y["진도율"] = (act / pl) if (pl and act is not None) else None
         return y
 
+    def _srt_val(m, k):
+        return (m["cy실판가"] - m["py실판가"]) if k == "증감액" else m.get(k)
+
     store_rows = []
     for c in codes:
         m = _wk_metrics(sub(cm, c), sub(pm, c), tot_m)
@@ -6222,6 +6281,12 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
         store_rows.sort(key=lambda t: -t[3])
     else:
         store_rows.sort(key=lambda t: (-(t[1].get("cy실판가") or 0.0), -t[3]))
+
+    # 항목87: 제목 클릭 정렬 — 합계 행은 항상 맨 위, 값이 없는 매장('–')은 맨 아래, 같은 값은 위 기본 순서 유지
+    _sort_on = bool(sort_ns) and period != WK_YTD
+    _sort_key = st.session_state.get(f"wk_sort_{sort_ns}") if _sort_on else None
+    if _sort_key:
+        store_rows.sort(key=lambda t: (_srt_val(t[1], _sort_key) is None, -(_srt_val(t[1], _sort_key) or 0.0)))
 
     plan_head = sum(store_ann.get(str(c).strip(), 0) for c in codes) if store_ann else None
     head_y = _addplan(_wk_metrics(cyd, pyd, tot_y), plan_head)
@@ -6292,6 +6357,20 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
     sty = sty.set_properties(**{"text-align": "right"})
     if use_m and use_y:   # 룰12: 당월/누계 경계선 — 두 블록이 다 보일 때만 (항목26)
         sty = block_border(sty, len(mcols))
+    _sort_names = {k: f(sy, sc) for k, f in _WK_SORTS}
+    if _sort_on:   # 항목87: 조회기간 블록의 4개 제목만 클릭 링크로 (화면 전용 — 엑셀 제목은 그대로)
+        _pos = {(MON, nm): (i, k) for i, (k, nm) in enumerate(_sort_names.items())}
+        _heads = []
+        for c in D.columns:
+            if c in _pos:
+                _i, _k = _pos[c]
+                _on = _k == _sort_key
+                _heads.append(f"<span class='wk-pnclick wk-sort{' on' if _on else ''}' "
+                              f"data-wkpn='{sort_ns}#{_i}'>{c[1]}<i>{'▼' if _on else '↕'}</i></span>")
+            else:
+                _heads.append(c[1])
+        sty = sty.relabel_index(_heads, axis=1, level=1)
+        st.markdown(_WK_PN_CSS + _WK_SORT_CSS + _wk_pn_hide_css(sort_ns, len(_WK_SORTS)), unsafe_allow_html=True)
 
     # 룰11: 제목 + 우측 일반 엑셀 다운로드 버튼 (2026-07-31)
     if big_title:   # 항목26: 드릴다운1은 위 필터 박스와 간격을 살짝 띄운다
@@ -6299,18 +6378,33 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
     d1, d2 = st.columns([5, 1])
     _hint = (f" · <b>{'조회기간' if MON == WK_RANGE else '당월'} {sy}·{sc}실판가 숫자를 클릭</b>하면 일별 매출"
              if _click else "")   # 항목53
+    if _sort_on:
+        _hint += " · <b>↕ 제목 클릭</b>=정렬"
+    _sort_txt = (f"{'누계' if period == WK_YTD else ('조회기간' if MON == WK_RANGE else '당월')} "
+                 f"{_sort_names.get(_sort_key, sc + '실판가')} 큰 순")
     _sub = (f"<span style='color:#888;font-size:0.8rem;font-weight:400;'>"
             f"(매장 {len(store_rows)}개 · 비중=해당 그룹 내 · "
-            f"{'누계' if period == WK_YTD else ('조회기간' if MON == WK_RANGE else '당월')} {sc}실판가 큰 순{_hint})</span>")
+            f"{_sort_txt}{_hint})</span>")
     if big_title:   # 항목26: 드릴다운1 결과 타이틀은 다른 드릴다운 타이틀과 동일 크기(##### 헤딩)
         d1.markdown(f"##### 🔍 {label} · 매장별 상세  {_sub}{_NOTE_FLOAT}", unsafe_allow_html=True)
     else:
         d1.markdown(f"**🔍 {label} · 매장별 상세**  {_sub}{_NOTE_FLOAT}", unsafe_allow_html=True)
-    d2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"{label} 매장별",
+    _mtxt = [t for on, t in ((merge_coupang, "쿠팡합계"), (merge_naver, "네이버합계"),
+                             (merge_musinsa, "무신사 전년매장 통합")) if on]
+    _cond = _wk_xl_cond_full(xl_cond, "매장별 상세", period, mon_label,
+                             [("상세 조건", label), ("매장 합치기", " · ".join(_mtxt) or "적용 안 함"),
+                              ("정렬", _sort_txt)])   # 항목86
+    d2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"{label} 매장별", cond=_cond,
                                                   first_block_cols=len(mcols) if (use_m and use_y) else None),
                        file_name=f"{_safe_name(label)}_매장별상세.xlsx", mime=XLSX_MIME,
                        key=f"wk_dl_drill_{label}", use_container_width=True)
     render_styled_table(sty)
+    if _sort_on:   # 항목87: 제목 클릭이 눌러 주는 숨은 버튼
+        for _i, (_k, _nm) in enumerate(_sort_names.items()):
+            st.button(f"{_WK_PN_MARK}{sort_ns}#{_i}", key=f"wkpnb_{sort_ns}_{_i}",
+                      on_click=_wk_sort_toggle, args=(f"wk_sort_{sort_ns}", _k))
+        if not _click:
+            _wk_pn_click_bridge(sort_ns)
     if not _click:
         return
 
@@ -6362,7 +6456,8 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
 
 
 def render_weekly_item_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, click_ns=None,
-                                 period=None, big_title=False, mon_label=None, period_txt=None):
+                                 period=None, big_title=False, mon_label=None, period_txt=None,
+                                 xl_cond=None):
     """선택한 매장(또는 담당자 전체매장)의 아이템그룹별 상세표 — 주간보고 동일 프레임. 비중=해당 그룹 내.
 
     click_ns(2026-08-18 추가): 표 안의 **당월 올해 실판가** 숫자를 클릭하면 그 행(아이템그룹)의
@@ -6409,7 +6504,8 @@ def render_weekly_item_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, 
         i1.markdown(f"**🔍 {label} · 아이템그룹별 상세**  {_sub}{_NOTE_FLOAT}", unsafe_allow_html=True)
     _nm = sum(1 for c in disp.columns if c[0] == _mon)   # 당월(조회기간) 블록 컬럼 수(8 · 항목85 증감액 포함)
     _ny = sum(1 for c in disp.columns if c[0] == WK_YTD)
-    i2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"{label} 아이템",
+    _cond = _wk_xl_cond_full(xl_cond, "아이템그룹별 상세", period, mon_label, [("상세 조건", label)])   # 항목86
+    i2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"{label} 아이템", cond=_cond,
                                                   first_block_cols=_nm if (_nm and _ny) else None),
                        file_name=f"{_safe_name(label)}_아이템그룹별상세.xlsx", mime=XLSX_MIME,
                        key=f"wk_dl_item_{label}", use_container_width=True)
@@ -6499,7 +6595,7 @@ def render_weekly_item_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, 
 
 
 def render_weekly_category_drilldown(cur_m, prev_m, cur_y, prev_y, cy, py, mon_label=None, period_txt=None,
-                                     daily_ctx=None):
+                                     daily_ctx=None, xl_cond=None):
     """🔍 (드릴다운 1) 유통/브랜드 · 연차 · 아이템/매장별 상세 보기 — 2026-08-10 신규.
     (260828 번호 재정렬: 화면 표기가 드릴다운 1로 바뀜. 코드 내부 주석·키의 "드릴다운3"(click_ns "cat" 등)
      명칭은 세션키 호환을 위해 그대로 두었다 — 내부 드릴다운3 = 화면 드릴다운 1, 내부 1·2 = 화면 2·3.)
@@ -6589,7 +6685,7 @@ def render_weekly_category_drilldown(cur_m, prev_m, cur_y, prev_y, cy, py, mon_l
         # click_ns="cat" → 당월 올해 실판가 숫자 클릭 시 품번별 상세 팝업(260818 신규)
         render_weekly_item_drilldown(fcm, fpm, fcy, fpy, label, _all_true, cy, py, click_ns="cat",
                                      period=_period, big_title=True,
-                                     mon_label=mon_label, period_txt=period_txt)
+                                     mon_label=mon_label, period_txt=period_txt, xl_cond=xl_cond)
     else:
         # 항목53(261109): 실판가 숫자 클릭 → 일별 매출 팝업. 원본(daily_ctx["full"])에 같은 _apply 필터를
         # 팝업을 열 때만 적용한다(평소 화면엔 계산 부담 없음).
@@ -6600,7 +6696,8 @@ def render_weekly_category_drilldown(cur_m, prev_m, cur_y, prev_y, cy, py, mon_l
         render_weekly_drilldown(fcm, fpm, fcy, fpy, label, _all_true, cy, py, show_plan=False,
                                 period=_period, big_title=True, mon_label=mon_label,
                                 merge_coupang=cpm, merge_naver=nvm, merge_musinsa=msm,
-                                click_ns=("catst" if _dctx else None), daily_ctx=_dctx)
+                                click_ns=("catst" if _dctx else None), daily_ctx=_dctx,
+                                xl_cond=xl_cond, sort_ns="catstsort")   # 항목87
     st.caption("※ 유통/브랜드·연차·시즌은 다중선택(선택한 항목 중 하나라도 해당하면 포함, OR 조건) — "
                "빈칸이면 전체. '아이템'은 중카테고리(아이템그룹) 기준 breakdown, '매장별'은 위 필터에 "
                "해당하는 매장 목록을 보여줘요. 비중=선택 조건 내 비중, 필터가 걸린 상태라 사업계획·진도율은 "
@@ -6688,6 +6785,7 @@ def render_weekly_report(df):
     if sels:
         fd = fd[fd["시즌명"].isin(sels)]
     _filtered = bool(selb or sela or sels)
+    _xl_cond = _wk_xl_cond(m_start, asof, dmax, mon_label, selb, sela, sels)   # 항목86: 엑셀 맨 위 조회 조건
     if _filtered:
         st.caption("🔎 필터 적용 중 — 실적·판가율·증감·비중은 선택 조건 기준. "
                    "**사업계획·진도율은 시즌/연차 세분화가 없어 필터 시 '–'로 표시**(전체일 때만 계획 표시).")
@@ -6728,7 +6826,8 @@ def render_weekly_report(df):
     render_weekly_category_drilldown(cur_m, prev_m, cur_y, prev_y, cy, py,
                                      mon_label=mon_label, period_txt=_period_txt,
                                      daily_ctx={"full": fd, "start": m_start, "end": asof,   # 항목53
-                                                "dmin": dmin, "dmax": dmax})   # 2026-08-10, 메인 표 바로 아래로 배치(중태님 지시)
+                                                "dmin": dmin, "dmax": dmax},
+                                     xl_cond=_xl_cond)   # 2026-08-10, 메인 표 바로 아래로 배치(중태님 지시)
 
     # ── 매장 담당별 분석 (위 표와 동일 프레임, 행만 담당자) ──
     _MGR_BOTTOM = ["없음", "26년 미운영", "직원구매"]   # 비담당 라벨 → 맨 아래(이 순서)
@@ -6752,7 +6851,8 @@ def render_weekly_report(df):
         g1, g2 = st.columns([5, 1])
         g1.markdown("##### 👤 매장 담당별 분석" + _NOTE_FLOAT, unsafe_allow_html=True)
         _nm2 = sum(1 for c in disp2.columns if c[0] == mon_label)   # 당월(조회기간) 블록 컬럼 수(7)
-        g2.download_button("⬇ 엑셀", table_excel_bytes(disp2, "매장 담당별 분석", first_block_cols=_nm2),
+        g2.download_button("⬇ 엑셀", table_excel_bytes(disp2, "매장 담당별 분석", first_block_cols=_nm2,
+                                                      cond=_wk_xl_cond_full(_xl_cond, "매장 담당별 분석")),
                            file_name=f"매장담당별분석_{asof.date()}.xlsx", mime=XLSX_MIME,
                            key="wk_dl_mgr", use_container_width=True)
         render_styled_table(sty2)
@@ -6781,7 +6881,7 @@ def render_weekly_report(df):
             _mask = (lambda nm: (lambda x: x["_담당자"].astype(str).str.strip() == nm))(sel)
         render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, sel, _mask, cy, py, show_plan=not _filtered,
                                 mon_label=mon_label, merge_coupang=cpm2,
-                                merge_naver=nvm2, merge_musinsa=msm2)
+                                merge_naver=nvm2, merge_musinsa=msm2, xl_cond=_xl_cond)
 
     st.divider()
     st.markdown("##### 🔍 (드릴다운 3) 매장별/담당별 아이템분석")   # 260828: 드릴다운 번호 재정렬(구 드릴다운2)
@@ -6802,12 +6902,12 @@ def render_weekly_report(df):
         if isel in managers:
             imask = (lambda nm: (lambda x: x["_담당자"].astype(str).str.strip() == nm))(isel)
             render_weekly_item_drilldown(cur_m, prev_m, cur_y, prev_y, f"{isel} (담당 전체매장)", imask,
-                                         cy, py, click_ns="d2", mon_label=mon_label, period_txt=_period_txt)
+                                         cy, py, click_ns="d2", mon_label=mon_label, period_txt=_period_txt, xl_cond=_xl_cond)
         else:
             code = code_of[isel]
             imask = (lambda c: (lambda x: x["매장코드"].astype(str).str.strip() == c))(code)
             render_weekly_item_drilldown(cur_m, prev_m, cur_y, prev_y, isel, imask, cy, py, click_ns="d2",
-                                         mon_label=mon_label, period_txt=_period_txt)
+                                         mon_label=mon_label, period_txt=_period_txt, xl_cond=_xl_cond)
 
 
 # ==============================================================================
