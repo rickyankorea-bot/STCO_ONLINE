@@ -1245,6 +1245,9 @@ div[data-testid="stHorizontalBlock"]:has(.perf-title){align-items:flex-end;}
 /* 261220: 로그인 유지 토큰 읽기용 숨은 컴포넌트(streamlit_js_eval) — 화면에 흰 줄로 보이지 않게 높이 0 */
 iframe[title="streamlit_js_eval.streamlit_js_eval"]{height:0!important;min-height:0!important;border:0!important;}
 div[data-testid="stElementContainer"]:has(iframe[title="streamlit_js_eval.streamlit_js_eval"]){height:0!important;min-height:0!important;margin:0!important;padding:0!important;overflow:hidden;}
+/* 항목81(261228): 달력의 앞·뒤 달 날짜 — 클릭되는 날짜로 보이게 손 모양·hover 표시 */
+[data-testid="stDateInputCalendar"] [data-outside-month="true"] { cursor: pointer !important; }
+[data-testid="stDateInputCalendar"] [data-outside-month="true"]:hover { background: #ececf0 !important; }
 </style>
 """
 
@@ -1543,6 +1546,13 @@ def year_end_of(d):
     모든 메뉴의 종료일을 연말까지 고를 수 있게 한다 — 전년은 선택한 기간 전체, 올해는 업로드된
     마지막 날짜까지의 실적으로 비교된다(올해 미래 날짜엔 데이터가 없으므로 자연히 0/빈칸)."""
     return pd.Timestamp(pd.Timestamp(d).year, 12, 31).date()
+
+
+def pick_end_of(d):
+    """항목81(261228, 중태님): 달력에서 고를 수 있는 마지막 날 = 다음 해 1/31.
+    12월 달력 끝에 옅게 보이는 1월 날짜까지 클릭되게 하려고 year_end_of(12/31)보다 한 달 넓게 잡는다.
+    날짜 입력칸의 max_value에는 year_end_of 대신 이 함수를 쓸 것."""
+    return pd.Timestamp(pd.Timestamp(d).year + 1, 1, 31).date()
 
 
 def beyond_upload_note(e, dmax, yoy=True):
@@ -1846,7 +1856,7 @@ def render_flagship(df):
         cur_all = d[d["_판매일"].dt.year == cy]
         dmin, dmax = cur_all["_판매일"].min().date(), cur_all["_판매일"].max().date()
         _e_in = f2b.date_input(f"조회 종료일 (전년 {cy-1} 동기간 자동)", value=dmax,
-                               min_value=_all_min, max_value=year_end_of(_all_max), key="fs_rng_e")
+                               min_value=_all_min, max_value=pick_end_of(_all_max), key="fs_rng_e")
         rng = (_e_in.replace(month=1, day=1), _e_in) if _e_in is not None else ()
         # ── 항목30(261006): '당월누계' 블록의 시작일 직접 지정 (주간현황 항목29와 같은 규칙) ──
         # · 기본값 = 기준기간 끝날짜가 속한 달의 1일(= 지금까지의 당월누계). 손대지 않으면 끝날짜를
@@ -1873,7 +1883,7 @@ def render_flagship(df):
         st.session_state["_fs_ms_auto"] = _ms_def
         with f3:
             st.date_input("조회 시작일 (기본: 종료일이 속한 달 1일 · 앞 달로 당기면 '조회기간')",
-                          min_value=_all_min, max_value=year_end_of(_all_max), key="fs_ms")
+                          min_value=_all_min, max_value=pick_end_of(_all_max), key="fs_ms")
         # 공통 필터 (주간보고 방식) — 브랜드별 → 연차별 → 시즌별 · 빈칸=전체
         fb1, fb2, fb3 = st.columns(3)
         brands = sorted(d["브랜드명"].dropna().unique()) if "브랜드명" in d.columns else []
@@ -3494,7 +3504,7 @@ def render_store_best_menu(df):
 
     st.caption("매장별로 많이 팔린 상품을 자사몰 이미지와 함께 보여드려요 · 금액 원(VAT+) · 기본기간=최근 1주")
     with st.form("bst_form"):
-        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=year_end_of(dmax),
+        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=pick_end_of(dmax),
                                key="bst_rng", hint="기본: 최근 1주")
         f1, f2, f3, f4, f5 = st.columns(5)   # 항목67(261217): 매장 담당을 같은 줄 5번째 칸으로
         selb = f1.multiselect("브랜드별", _u("브랜드명"), default=[], placeholder="전체", key="bst_brand")
@@ -3575,7 +3585,7 @@ def render_channel_brand(df):
     st.caption("올해 vs 전년 '동기간'(같은 날짜범위) 비교 · 금액 백만원 · 판가율=실판가÷최초가(가중) · 기본기간=최근 1주")
     # ── 조건 폼 (2026-08-06): 조건 변경 중엔 계산 안 함, 🔍 조회 때 1번만 ──
     with st.form("cb_form"):
-        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=year_end_of(dmax),
+        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=pick_end_of(dmax),
                                key="cb_rng", hint="기본: 최근 1주")
         # 공통 필터 (주간보고 방식) — 브랜드별 → 연차별 → 시즌별 → 매장 담당 · 빈칸=전체
         cb1, cb2, cb3, cb4 = st.columns(4)
@@ -4296,10 +4306,10 @@ def render_category_mix(df):
     default_start = max(pd.to_datetime(dmax) - pd.Timedelta(days=6), pd.to_datetime(dmin)).date()
     # 항목36(261011): 종료일을 올해 마지막 날(12/31)까지 고를 수 있게 — 전년은 그 기간 전체(예: 1년 토탈),
     # 올해는 업로드된 마지막 날짜까지만 실적이 잡힌다.
-    _year_end = year_end_of(dmax)
+    _year_end = pick_end_of(dmax)   # 항목81: 다음 해 1/31까지
     with st.form("cm_form"):
         rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=_year_end,
-                               key="cm_rng", hint=f"기본: 최근 1주 · {dmax.year}-12-31까지 선택 가능")
+                               key="cm_rng", hint=f"기본: 최근 1주 · {_year_end}까지 선택 가능")
         # 항목69(261217): 2줄 = 비교 기준 · 카테고리 기준 나란히 / 3줄 = 브랜드 · 아이템(신규) · 시즌 · 연차 · 담당
         # 항목70(261218): 네이버·쿠팡 통합보기 체크박스를 이 줄 오른쪽 빈자리로 올림
         cmx, cm0, mg1, mg2, mg3 = st.columns([1, 1, 1.2, 1.2, 1.2])   # 항목74: 무신사 칸 추가
@@ -4727,7 +4737,7 @@ def _render_catmix_item_trend(d, mans):
     st.caption("복종(아이템군)별 판매가 월·주마다 어떻게 변하는지 보여줘요. 아래 '복종별 판매비중 분석'과는 따로 "
                "조건을 고르고, 이 섹션의 🔍 조회를 눌렀을 때만 계산해요. · 기본기간 = 올해 1월 1일 ~ 최신 업로드일")
     dmin, dmax = d["_판매일"].min().date(), d["_판매일"].max().date()
-    year_end = year_end_of(dmax)
+    year_end = pick_end_of(dmax)   # 항목81: 다음 해 1/31까지
     d0 = max(pd.Timestamp(dmax).replace(month=1, day=1).date(), dmin)
 
     def _u(col, key=None):
@@ -5637,6 +5647,51 @@ _WK_PN_HIDE_PROPS = ("position:absolute!important;width:1px!important;height:1px
                      "overflow:hidden!important;clip:rect(0 0 0 0)!important;opacity:0!important;")
 
 
+# 항목81(261228, 중태님): 달력에 옅게 보이는 앞·뒤 달 날짜도 클릭해서 바로 선택.
+# Streamlit 달력은 다른 달 날짜를 '보여주기만' 하고 클릭을 막아 둔다(옵션 없음). 그래서 그 날짜를 누르면
+# ① 달력의 이전/다음 달 버튼을 대신 누르고 ② 넘어간 달에서 같은 날짜를 대신 눌러 준다 — 모든 메뉴 공통.
+# 선택 가능 범위(min/max) 밖이면 이전/다음 버튼이 꺼져 있어 아무 일도 일어나지 않는다.
+# 화면이 다시 그려져 iframe이 바뀌어도 끊기지 않게, 매번 이전 연결을 지우고 새로 연결한다.
+_CAL_OUTSIDE_PICK_JS = """
+<script>
+(function(){
+  var w = window.parent, doc = w && w.document;
+  if(!doc) return;
+  var OUT = '[data-outside-month="true"]';
+  if(w.__calOutsidePick) doc.removeEventListener('click', w.__calOutsidePick, true);
+  function pick(e){
+    var cell = e.target && e.target.closest && e.target.closest(OUT);
+    var cal = cell && cell.closest('[data-testid="stDateInputCalendar"]');
+    var app = cal && cal.querySelector('[role="application"]');
+    if(!app) return;
+    var day = (cell.textContent || '').trim();
+    var dir = parseInt(day, 10) > 15 ? 'previous' : 'next';   // 앞 달은 월말, 뒤 달은 월초 날짜만 보인다
+    var btn = cal.querySelector('button[slot="' + dir + '"]');
+    if(!btn || btn.disabled) return;
+    var before = app.getAttribute('aria-label'), tries = 0;
+    btn.click();
+    (function wait(){
+      var a = cal.isConnected && cal.querySelector('[role="application"]');
+      if(!a) return;
+      if(a.getAttribute('aria-label') !== before){
+        var cells = a.querySelectorAll('[role="gridcell"] [role="button"]');
+        for(var i = 0; i < cells.length; i++){
+          var c = cells[i];
+          if(c.matches(OUT) || (c.textContent || '').trim() !== day) continue;
+          if(c.getAttribute('aria-disabled') !== 'true') c.click();
+          return;
+        }
+      }
+      if(++tries < 60) setTimeout(wait, 20);
+    })();
+  }
+  w.__calOutsidePick = pick;
+  doc.addEventListener('click', pick, true);
+})();
+</script>
+"""
+
+
 def _copy_shortcut_guard():
     """표에서 값을 드래그해 **Ctrl+C(맥은 ⌘+C)로 복사할 때 'Clear caches' 창이 뜨는 것**을 막는다.
 
@@ -5690,7 +5745,7 @@ def _copy_shortcut_guard():
   });
 })();
 </script>
-""",
+""" + _CAL_OUTSIDE_PICK_JS,   # 항목81: 달력 앞·뒤 달 날짜 클릭
         height=0,
     )
 
@@ -6530,7 +6585,7 @@ def render_weekly_report(df):
     # · 화면 배치는 시작일(왼쪽)·종료일(오른쪽)이지만, 시작일 기본값이 종료일에 달려 있어 종료일
     #   위젯을 먼저 만든다. 시작일 값은 매 실행 세션에 직접 넣어준 뒤 위젯을 만든다(value 인자 미사용).
     dc1, dc2 = st.columns(2)
-    asof = dc2.date_input("조회 종료일 (조회기간·누계의 끝 날짜)", value=dmax, min_value=dmin, max_value=year_end_of(dmax),
+    asof = dc2.date_input("조회 종료일 (조회기간·누계의 끝 날짜)", value=dmax, min_value=dmin, max_value=pick_end_of(dmax),
                           key="wk_asof")
     _s_def = max(asof.replace(day=1), dmin)          # 기본 시작일(종료일이 속한 달 1일, 데이터 시작일 이전이면 보정)
     _s_cur = st.session_state.get("wk_start")
@@ -6549,7 +6604,7 @@ def render_weekly_report(df):
     def _wk_start_touched():
         st.session_state["_wk_start_edited"] = True
 
-    dc1.date_input("조회 시작일 (기본: 종료일이 속한 달의 1일 · 수정 가능)", min_value=dmin, max_value=year_end_of(dmax),
+    dc1.date_input("조회 시작일 (기본: 종료일이 속한 달의 1일 · 수정 가능)", min_value=dmin, max_value=pick_end_of(dmax),
                    key="wk_start", on_change=_wk_start_touched)
     if _s_reset_note:
         st.caption("⚠️ 시작일이 종료일보다 늦어서, 시작일을 종료일이 속한 달의 1일로 되돌렸어요.")
@@ -6900,7 +6955,7 @@ def render_daily_trend(df):
     # 종료일 기본 = 최신 적재일. 시작일 기본 = 종료일이 속한 달의 1일 — 손대지 않으면 종료일을 바꿀 때
     # 그 달 1일로 따라가고, 직접 고치면 유지(다시 그 달 1일로 맞추면 자동 따라가기 복귀).
     dc1, dc2 = st.columns(2)
-    asof = dc2.date_input("조회 종료일", value=dmax, min_value=dmin, max_value=year_end_of(dmax), key="dl_asof")
+    asof = dc2.date_input("조회 종료일", value=dmax, min_value=dmin, max_value=pick_end_of(dmax), key="dl_asof")
     _s_def = max(asof.replace(day=1), dmin)
     _s_cur = st.session_state.get("dl_start")
     _s_edited = st.session_state.pop("_dl_start_edited", False)
@@ -6918,7 +6973,7 @@ def render_daily_trend(df):
     def _dl_start_touched():
         st.session_state["_dl_start_edited"] = True
 
-    dc1.date_input("조회 시작일 (기본: 종료일이 속한 달의 1일 · 수정 가능)", min_value=dmin, max_value=year_end_of(dmax),
+    dc1.date_input("조회 시작일 (기본: 종료일이 속한 달의 1일 · 수정 가능)", min_value=dmin, max_value=pick_end_of(dmax),
                    key="dl_start", on_change=_dl_start_touched)
     if _s_reset_note:
         st.caption("⚠️ 시작일이 종료일보다 늦어서, 시작일을 종료일이 속한 달의 1일로 되돌렸어요.")
@@ -7465,7 +7520,7 @@ def render_monthly_status(df):
     if vat == "VAT-":
         d["_매출액"] = d["_매출액"] / 1.1
     _note = _NOTE_FLOAT.replace("VAT+", vat)
-    asof = c1.date_input("기준일 (연간 토탈의 끝 날짜 · 당월누계는 직전 월마감까지)", value=dmax, min_value=dmin, max_value=year_end_of(dmax),
+    asof = c1.date_input("기준일 (연간 토탈의 끝 날짜 · 당월누계는 직전 월마감까지)", value=dmax, min_value=dmin, max_value=pick_end_of(dmax),
                          key="ms_asof")
     asof = pd.to_datetime(asof)
     cy, py = asof.year, asof.year - 1
@@ -9720,7 +9775,7 @@ def render_trend_weekly(df):
         smooth_tag = _trend_smooth_tag(smooth_key)
 
         default_start = max(pd.to_datetime(dmax) - pd.Timedelta(days=TREND_MAX_DAYS - 7), pd.to_datetime(dmin)).date()
-        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=year_end_of(dmax),
+        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=pick_end_of(dmax),
                                key="tr_rng", hint=f"최대 1년 · 기본 = 최근 {TREND_MAX_WEEKS}주")
 
         o0, o1, o2, o3, o4 = st.columns([1.05, 0.95, 0.95, 1.5, 0.95])
@@ -10532,7 +10587,7 @@ def render_return_rate(df):
     default_start = max(pd.to_datetime(dmax) - pd.Timedelta(days=89), pd.to_datetime(dmin)).date()
     # ── 조건 폼 (2026-08-06): 조건 변경 중엔 계산 안 함, 🔍 조회 때 1번만 ──
     with st.form("rr_form"):
-        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=year_end_of(dmax),
+        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=pick_end_of(dmax),
                                key="rr_rng", hint="기본: 최근 90일")
         # 공통 필터 (빈칸=전체) — 브랜드 · 시즌 · 중카테고리(아이템그룹)
         f1, f2, f3 = st.columns(3)
@@ -10894,7 +10949,7 @@ def render_suitset(df):
     default_start = max(pd.to_datetime(dmax) - pd.Timedelta(days=6), pd.to_datetime(dmin)).date()
     # ── 조건 폼 (2026-08-06): 조건 변경 중엔 계산 안 함, 🔍 조회 때 1번만 ──
     with st.form("ss_form"):
-        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=year_end_of(dmax),
+        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=pick_end_of(dmax),
                                key="ss_rng", hint="기본: 최근 7일")
         # 공통룰10: 브랜드·시즌 필터(빈칸=전체). 디자인키에 브랜드·시즌이 이미 포함되므로 매칭 조건과
         # 충돌 없이 미리 좁혀도 안전 — 세트를 이루는 자켓·하의는 항상 브랜드·시즌이 같기 때문.
@@ -13614,8 +13669,8 @@ def render_own_vs_ext(df):
     st.caption("같은 상품을 온라인통합몰 · 네이버 토탈 · 외부몰 토탈 중 어디서 팔 때 더 많이 남는지 비교해요 · "
                "채널별 평균 유통수수료율을 넣으면 순이익이 계산돼요 · 금액 원(VAT+) · 기본기간=최근 1주")
     with st.form("cvx_form"):
-        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=year_end_of(dmax),
-                               key="cvx_rng", hint=f"기본: 최근 1주 · {year_end_of(dmax)}까지 선택 가능")
+        rng = date_range_input("조회기간", (default_start, dmax), min_value=dmin, max_value=pick_end_of(dmax),
+                               key="cvx_rng", hint=f"기본: 최근 1주 · {pick_end_of(dmax)}까지 선택 가능")
         f1, f2, f3, f4, f5 = st.columns([1, 1, 1, 1, 1.3])
         selb = f1.multiselect("브랜드별", _u("브랜드명"), default=[], placeholder="전체", key="cvx_brand")
         _grp = _u("아이템그룹")
