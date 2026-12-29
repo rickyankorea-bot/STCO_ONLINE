@@ -2865,7 +2865,7 @@ table.{cls} tbody tr:first-child td{{background:#fff !important;font-weight:400;
     render_styled_table(sty, extra_class=cls, extra_css=_css)
 
 
-def _render_channel_trend(base, e, chan_mgr):
+def _render_channel_trend(base, e, chan_mgr, pn_mode=False):
     """C. 채널별 추세 분석 본체 — 위 블록 주석 참고. base=필터 적용된 데이터, e=조회 종료일."""
     st.markdown("### C. 채널별 추세 분석")
     tc1, tc2, tc3, tc4, tc5 = st.columns([1.1, 1.1, 1.1, 1.1, 1.1])
@@ -2902,8 +2902,8 @@ def _render_channel_trend(base, e, chan_mgr):
     _back_n = int(_back_n)
     _topn = tc4.number_input("TOP 매장 수", min_value=3, max_value=30, value=10,
                              step=1, key="cb_tr_topn")
-    _thr = tc5.number_input("대상 최소금액(만원)", min_value=0, step=100, value=300,
-                            key="cb_tr_min_amt",
+    _thr = tc5.number_input("대상 최소금액(만원)", min_value=0, step=100, value=0 if pn_mode else 300,
+                            key="cb_tr_min_amt_pn" if pn_mode else "cb_tr_min_amt",   # 항목88
                             help="최근 X구간 실판매금액 합계가 이 금액(만원) 미만인 매장은 "
                                  "추세 분석 대상에서 제외해요(소액 매장의 순위 노이즈 방지). "
                                  "0을 넣으면 매출 있는 전체 매장이 대상.")
@@ -3573,6 +3573,21 @@ def render_store_best_menu(df):
                        selsort=selsort, topn=topn)
 
 
+def _pn_codes(txt, known=()):
+    """항목88(261229): 직접 입력한 품번 문자열 → 품번 목록(대문자·중복 제거·입력 순서 유지).
+    쉼표가 기본 구분자이고 띄어쓰기·줄바꿈·세미콜론도 받는다. 엑셀 세로 칸을 그대로 붙여넣으면 한 줄 입력칸에서
+    줄바꿈이 사라져 품번이 붙어버리므로, 10자리씩 잘랐을 때 모두 실제 품번이면 나눠서 인식한다."""
+    import re
+    out = []
+    for tok in re.split(r"[\s,;，、]+", str(txt or "").upper()):
+        tok = tok.strip("'\"")
+        if not tok:
+            continue
+        parts = [tok[i:i + 10] for i in range(0, len(tok), 10)]
+        out += parts if (len(parts) > 1 and tok not in known and all(x in known for x in parts)) else [tok]
+    return list(dict.fromkeys(out))
+
+
 def render_channel_brand(df):
     """매주 대표님 보고 B: 유통채널별 · 브랜드별 매출현황 (전년 동기간 비교)."""
     st.subheader("📈 유통별 세부 분석 (전년 동기간 비교)")
@@ -3614,6 +3629,19 @@ def render_channel_brand(df):
         sela = cb2.multiselect("연차별", ages, default=[], placeholder="전체", key="cb_age")
         sels = cb3.multiselect("시즌별", seasons, default=[], placeholder="전체", key="cb_season")
         selm = cb4.multiselect("매장 담당", _mans, default=[], placeholder="전체", key="cb_mgr")
+        # 항목88(261229): 아이템별 · 품번별 드롭박스 + 품번 직접 입력(쉼표로 여러 개). 품번 두 칸은 합집합, 나머지 조건과는 교집합
+        pc1, pc2, pc3 = st.columns([1, 1, 2])
+        _grps = {str(x) for x in d["아이템그룹"].dropna().unique()} if "아이템그룹" in d.columns else set()
+        _grps -= {"", "nan", "None"}
+        _grps = [g for g in ITEMGROUP_ORDER if g in _grps] + sorted(_grps - set(ITEMGROUP_ORDER))
+        _pns = ({str(x).strip().upper() for x in d["품번"].dropna().unique()} - {"", "NAN", "NONE"}
+                if "품번" in d.columns else set())
+        seli = pc1.multiselect("아이템별", _grps, default=[], placeholder="전체", key="cb_item")
+        selp = pc2.multiselect("품번별", sorted(_pns), default=[], placeholder="전체", key="cb_pn",
+                               help="칸을 누르고 품번 일부를 치면 목록이 좁혀져요. 여러 개 선택할 수 있어요.")
+        pn_txt = pc3.text_input("품번 직접 입력 (여러 개는 쉼표로 구분)", key="cb_pn_txt",
+                                placeholder="예: 0KTTC04GTH,0TSTC07GPK,0BAUC02GSN",
+                                help="품번별에서 고른 상품이 있으면 직접 입력한 상품과 합쳐서 조회해요.")
         if not _mans:
             st.caption("※ 매장 기준정보(담당자)가 없어 담당자 컬럼·필터가 비어 있어요 — 사이드바에서 매장 기준정보를 업로드하면 채워져요.")
         # 항목73(261220): 주간현황(항목49·50·56)과 같은 매장 합쳐보기 3종 — 조회 버튼 옆 체크박스
@@ -3652,6 +3680,23 @@ def render_channel_brand(df):
         base = base[base["시즌명"].isin(sels)]
     if selm and "_담당자" in base.columns:
         base = base[base["_담당자"].astype(str).str.strip().isin(selm)]
+    # 항목88(261229): 아이템별 · 품번별(드롭박스 + 직접 입력)
+    if seli and "아이템그룹" in base.columns:
+        base = base[base["아이템그룹"].astype(str).isin(seli)]
+    pn_in = _pn_codes(pn_txt, _pns)
+    pn_sel = list(dict.fromkeys([*selp, *pn_in]))
+    if pn_sel and "품번" in base.columns:
+        base = base[base["품번"].astype(str).str.strip().str.upper().isin(pn_sel)]
+        _ok = [p for p in pn_sel if p in _pns]
+        _bad = [p for p in pn_sel if p not in _pns]
+        if _ok:
+            st.caption(f"🔎 품번 {len(_ok)}개만 조회 중: " + ", ".join(_ok[:20])
+                       + (f" 외 {len(_ok) - 20}개" if len(_ok) > 20 else ""))
+        if _bad:
+            st.warning("매출 데이터에 없는 품번이에요 — 오타가 없는지 확인해 주세요: " + ", ".join(_bad))
+        if base.empty:
+            st.info("선택한 조건에 맞는 매출이 없어요. 품번이나 다른 조건(브랜드·연차·시즌·담당·아이템)을 확인해 주세요.")
+            return
     cur = base[(base["_판매일"] >= s) & (base["_판매일"] <= e)]
     prev = base[(base["_판매일"] >= s - pd.DateOffset(years=1)) & (base["_판매일"] <= e - pd.DateOffset(years=1))]
     # 260807 추가(중태님 지시): 유통채널별 표에 '연간누계' 블록을 조회기간 오른쪽에 병기
@@ -3661,11 +3706,14 @@ def render_channel_brand(df):
 
     tot_c, tot_p = cur["_매출액"].sum(), prev["_매출액"].sum()
     k1, k2, k3 = st.columns(3)
-    k1.metric("기간 매출(백만)", f"{_mm(tot_c):,.0f}")
-    k2.metric("전년 동기(백만)", f"{_mm(tot_p):,.0f}")
+    _kd = 1 if pn_sel else 0   # 항목88: 품번 조회는 금액이 작아 소수 첫째 자리까지
+    k1.metric("기간 매출(백만)", f"{_mm(tot_c):,.{_kd}f}")
+    k2.metric("전년 동기(백만)", f"{_mm(tot_p):,.{_kd}f}")
     g = ((tot_c - tot_p) / tot_p) if tot_p else None
     k3.metric("전년비 신장률", "신규/–" if g is None else f"{g*100:+.1f}%")
-    if not tot_p:
+    if not tot_p and pn_sel:
+        st.caption("※ 선택한 품번은 전년 동기간 매출이 없어요(신상품이면 정상이에요).")
+    elif not tot_p:
         st.warning("전년 동기간 데이터가 없어요. 기간을 조정하거나 전년 로우데이터를 적재하세요.")
 
     # ── 260824(중태님 요청): A표 정렬 필터 — 기간(연간누계/조회기간) × 지표(실판매금액/
@@ -3684,8 +3732,9 @@ def render_channel_brand(df):
     # 기억된다(전환한다고 수정값이 날아가지 않음). 0을 넣으면 필터 해제(전체 표시).
     _s_amt = sc_amt.number_input(
         "금액 필터(만원 이상만 보기)", min_value=0, step=100,
-        value=1000 if _s_blk == "연간누계" else 100,
-        key=f"cb_min_amt_{'yr' if _s_blk == '연간누계' else 'per'}",
+        # 항목88: 품번 조회 중엔 매장당 금액이 작아 기본 0(전체 표시) — 평소 값과 섞이지 않게 key도 분리
+        value=0 if pn_sel else (1000 if _s_blk == "연간누계" else 100),
+        key=f"cb_min_amt_{'yr' if _s_blk == '연간누계' else 'per'}{'_pn' if pn_sel else ''}",
         help="정렬 기준 기간의 실판매금액이 이 금액(만원) 이상인 매장만 표시해요. "
              "0을 넣으면 전체 표시. G.TOTAL·담당자별 TOTAL과 합계 숫자는 그대로예요.")
     _s_met = sc2.selectbox("정렬 지표", list(_CB_SORT_METRICS), key="cb_sort_met")
@@ -3732,7 +3781,7 @@ def render_channel_brand(df):
 
     # ── 260831(중태님 요청): C. 채널별 추세 분석(구 B) — 261006 재번호, 브랜드별은 D ──
     # 항목38: 추세 분석의 주/월 구간은 실제 데이터가 있는 마지막 날짜까지만(미래 빈 구간이 0으로 잡혀 추세가 꺾이지 않게)
-    _render_channel_trend(base, min(e, pd.Timestamp(dmax)), chan_mgr)
+    _render_channel_trend(base, min(e, pd.Timestamp(dmax)), chan_mgr, pn_mode=bool(pn_sel))
 
     st.markdown("### C. 브랜드별")
     perf_table(cur, prev, "브랜드명", None, "브랜드별 매출현황", "cb_br", cy=cy_cb)
