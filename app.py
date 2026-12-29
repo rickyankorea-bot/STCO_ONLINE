@@ -17142,7 +17142,8 @@ post('streamlit:componentReady', { apiVersion: 1 });
 #     (1~4년차는 중태님 확정 2026-12-24. 5년차 이상 0%와 연차 모름 100%는 확인 전 가정)
 #     공식 손익(회사 외부 자료)은 다른 기준이다: 1년차 90% / 2년차 60% / 3년차 이상 0% (중태님 확인 2026-12-24)
 #     → 화면에서 '내부 관리 / 공식'을 전환해 본다(기본 내부 관리). 26년 목표는 공식 손익계획 숫자라 전환해도 그대로다.
-#   · 비용은 '월 자료 등록' 메뉴에서 올린 달이면 그 값을, 아니면 추정값을 쓴다(261228 중태님). 25년과 26년 목표는 공식 파일 그대로.
+#   · 비용은 '월 자료 등록' 메뉴에서 올린 달이면 그 값을, 아니면 추정값을 쓴다(261228 중태님). 26년 목표는 공식 파일 그대로.
+#     25년도 회계 ERP 원본을 올린 달은 26년과 같은 기준으로 계산하고, 안 올린 달은 공식 파일 값을 쓴다(261229 중태님). 충당금은 원본에 없어 공식 파일 값.
 #     유통코스트를 올린 매장은 비용을 아는 매장이므로 그 달부터 "비용 미확인 매장"에서 빠진다.
 # ==============================================================================
 _PNL_KEYS = ("rev", "cogs", "prov", "fee", "promo", "coup", "logi", "ad", "shoot", "samp", "ship",
@@ -17295,6 +17296,8 @@ def _pnl_live(df, data, act=None):
     uc = (act or {}).get("uc", {})
     t["cov"] = False   # 유통코스트를 올린 매장의 거래(26년)
     for m, stores in uc.items():
+        if m in act["gl"]:   # 회계 원본을 쓰는 달은 매장 범위를 25년과 같게 둔다(시트는 분석용, 261229)
+            continue
         t.loc[((t["y"] == 2026) & (t["m"] == m)).to_numpy() & code.isin(list(stores)).to_numpy(), "cov"] = True
     t.loc[t["cov"], "off"] = False
     cost = _pnl_fill_cost(df, ok, t)
@@ -17346,6 +17349,38 @@ def _pnl_live(df, data, act=None):
         out["cost"]["has25"] = (w.where(c["how"] == 0, 0.0).groupby(c["m"]).sum() / w.groupby(c["m"]).sum()
                                 ).reindex(range(1, 13), fill_value=0.0).tolist()
     return out
+
+
+def _pnl_use25(data, act):
+    """회계 원본을 올린 25년 달의 비용을 원본 값으로 바꾼 data(원래 값은 a25off에 남긴다). act = _mon_act(year=2025).
+    제품원가와 충당금은 회계 비용 원본에 없어 그대로 둔다. 물류보고서가 없으면 물류비도 공식 값 그대로."""
+    if not act or not act["gl"]:
+        return data
+    rows = []
+    for i, r in enumerate(data["a25"]):
+        g = act["gl"].get(i + 1)
+        rows.append({**r, "coup": 0.0, **{k: v for k, v in g.items() if k in _PNL_KEYS}} if g else r)
+    g = act["gl"]
+    return {**data, "a25": rows, "a25off": data["a25"], "gl25": sorted(g),
+            "logi25": 0 if any("logi" not in v for v in g.values()) else 2 if any(v["logiEst"] for v in g.values()) else 1}
+
+
+def _pnl_notes25(data):
+    """25년 비용의 출처 안내."""
+    ms = data.get("gl25")
+    if not ms:
+        return []
+    keys = [k for k in _PNL_KEYS if k not in ("rev", "cogs", "prov")]
+    tot = lambda rows, ks: sum(rows[m - 1][k] for m in ms for k in ks) / 1e6
+    new, off = data["a25"], data["a25off"]
+    diff = [f"{n} {tot(new, ks):,.0f}(공식 {tot(off, ks):,.0f})" for n, ks in (("유통판매수수료", ["fee"]), ("물류비", ["logi"]))]
+    return [("25년 비용도" if len(ms) == 12 else f"25년 {', '.join(f'{m}월' for m in ms)} 비용도") + " 26년과 같은 규칙으로 회계 ERP 원본에서 계산했어요. "
+            + f"같은 기간 비용 합계는 {tot(new, keys):,.0f}백만원이고 공식 손익 파일은 {tot(off, keys):,.0f}백만원이에요. 주요 항목은 {', '.join(diff)}이에요."
+            + ("" if len(ms) == 12 else " 나머지 달은 공식 손익 파일 값이에요."),
+            {0: "25년 물류비는 물류보고서가 아직 없어 공식 손익 파일 값이에요.",
+             1: "25년 물류비의 온라인(B2C) 비중은 물류보고서의 전년 실적에서 가져왔어요.",
+             2: "25년 물류비의 온라인(B2C) 비중은 물류보고서의 전년 실적이고, 없는 달은 평균으로 추정했어요."}[data["logi25"]],
+            "25년 충당금은 회계 비용 원본에 없어 공식 손익 파일 값이에요. 월 고정 수수료는 26년에만 더해요. 25년은 원본의 온라인수수료만으로 공식 지급수수료와 맞아요."]
 
 
 def _pnl_act_months(act, x, data):
@@ -17412,7 +17447,7 @@ def _pnl_act_notes(live):
 
 def _pnl_view(data, live):
     """화면으로 보낼 데이터. live가 없으면 올려 둔 스냅샷 매출(공식 손익 매장 범위)로 보여준다."""
-    d = {k: v for k, v in data.items() if k != "notes"}
+    d = {k: v for k, v in data.items() if k not in ("notes", "a25off")}
     if live:
         d.update({k: live[k] for k in ("r25", "s26", "lastDay", "lastDate", "part", "pace", "space")}, pr25t=live["pr25"], live=True)
         head = [f"25·26년 매출과 판가율은 온라인 ERP 매출 DB의 {live['lastDate']}까지 전체 매장 실판매금액이에요. "
@@ -17420,14 +17455,14 @@ def _pnl_view(data, live):
                 "공식 손익에는 제로라운지·하우스 계열·기업몰 등 일부 매장이 빠져 있어서 25년 매출이 공식 매출보다 커요. "
                 "이 매장들은 수수료·물류비 같은 비용 자료가 없어 '비용 미확인 매장' 줄에서 매출(제품원가를 알면 뺀 금액)을 "
                 "그대로 빼고 이익을 0으로 뒀어요.",
-                ("제품원가를 뺀 " if live.get("cost") else "") + "25년 비용과 26년 목표는 공식 손익계획(26.03.12) 그대로예요. 비용과 BEP 시뮬레이터는 공식 손익에 들어가는 매장 기준이에요."]
+                ("제품원가를 뺀 " if live.get("cost") and not data.get("gl25") else "") + ("" if data.get("gl25") else "25년 비용과 ") + "26년 목표는 공식 손익계획(26.03.12) 그대로예요. 비용과 BEP 시뮬레이터는 공식 손익에 들어가는 매장 기준이에요."]
         if live["part"]:
             head.append(f"26년 {int(live['lastDate'][5:7])}월은 작년 같은 달의 {live['lastDay']}일까지 매출과 한 달 매출 비율로 "
                         "월말까지 늘린 예상치예요.")
         # 매출 출처를 설명하던 예전 안내는 위 문장으로 대신한다
         old = ("24·25년 실적과", "26년 매출은", "26년 12월은") + (("26년 제품원가는",) if live.get("cost") else ())
         tail = [n for n in data["notes"] if not n.startswith(old)]
-        head += _pnl_act_notes(live)
+        head += _pnl_notes25(data) + _pnl_act_notes(live)
         if any(live.get("act") or []):
             tail = ["아직 '추정'인 달의 " + n if n.startswith("26년 수수료·물류비") else n for n in tail]
         d["act"] = live.get("act")
@@ -17435,7 +17470,7 @@ def _pnl_view(data, live):
     else:
         d.update(r25=[r["rev"] for r in data["a25"]], pr25t=data["pr25"], part=True, space=data["pace"], live=False,
                  s26=[dict(r, srev=r["rev"], spr=r["pr"]) for r in data["s26"]])
-        head, tail = [], data["notes"]
+        head, tail = _pnl_notes25(data), data["notes"]
     d["notes"] = head + tail
     return d
 
@@ -17448,6 +17483,7 @@ def _pnl_cost_notes(data, live):
     rate, rate_off = (", ".join(f"{k} {v * 100:.0f}%" for k, v in t.items()) for t in (_PNL_AGE_RATE, _PNL_AGE_RATE_OFF))
     off = sum(a["cogs"] for a in data["a25"])
     prof = sum(a["rev"] - sum(a[k] for k in _PNL_KEYS if k != "rev") for a in data["a25"])
+    prof0 = sum(a["rev"] - sum(a[k] for k in _PNL_KEYS if k != "rev") for a in data.get("a25off") or data["a25"])
     c_in, c_off = sum(c["sc25"]), sum(c["off"]["sc25"])
     return ["제품매출원가는 ERP 매출 데이터의 원가를 1.1로 나누고 연차별로 일부만 반영한 값이에요. "
             f"내부 관리 기준은 {rate}, 공식 기준은 {rate_off}예요. "
@@ -17456,7 +17492,7 @@ def _pnl_cost_notes(data, live):
             "그것도 없으면 같은 해의 최초판매가 대비 원가 비율로 채웠어요.",
             f"공식 손익 매장만 보면 25년 제품원가는 내부 관리 기준 {c_in / 1e8:.1f}억, 공식 기준 {c_off / 1e8:.1f}억, 공식 손익 파일 "
             f"{off / 1e8:.1f}억이에요. 25년 직접이익은 차례로 {(prof + off - c_in) / 1e8:.1f}억, {(prof + off - c_off) / 1e8:.1f}억, "
-            f"{prof / 1e8:.1f}억이에요. 공식 기준으로 바꿔도 파일과 똑같지는 않으니, 회사에 보고하는 25년 숫자는 공식 손익 파일을 써 주세요."]
+            f"{prof0 / 1e8:.1f}억이에요. 공식 기준으로 바꿔도 파일과 똑같지는 않으니, 회사에 보고하는 25년 숫자는 공식 손익 파일을 써 주세요."]
 
 
 def _pnl_cost_check(data, live):
@@ -17527,7 +17563,9 @@ def render_pnl_sim():
         return
     data = json.loads(cur["v"])
     try:
-        act = _mon_act(_mon_load(), conf=_gl_set())
+        recs, conf = _mon_load(), _gl_set()
+        act = _mon_act(recs, conf=conf)
+        data = _pnl_use25(data, _mon_act(recs, 2025, conf))
     except Exception:
         act = None
         st.warning("올린 월 자료를 읽지 못해 비용을 추정값으로 보여드려요. 잠시 뒤 새로고침해 주세요.")
@@ -17754,7 +17792,7 @@ $('sv').onclick=()=>{saved=[...saved,{...st,b:C?bas:''}].slice(-3);store();scen(
 $('mon').innerHTML=E.map((_,i)=>`<button data-m="${i+1}">${i+1}월</button>`).join('');
 $('mon').onclick=e=>{if(e.target.dataset.m){mo=+e.target.dataset.m;pl()}};$('vw').onclick=e=>{if(e.target.dataset.v){view=e.target.dataset.v;pl()}};$('bv').onclick=e=>{if(e.target.dataset.v){bv=e.target.dataset.v;pl()}};$('det').onchange=pl;
 $('rg').innerHTML=`<table><thead><tr><th>항목</th>${E.map((_,i)=>`<th>${i+1}월</th>`).join('')}</tr></thead><tbody>${UP.map((n,q)=>`<tr><th scope="row"><span class="no">${q+1})</span>${n}</th>${E.map((_,i)=>{const v=srcAt(n,i);return`<td>${v?(v==3?'<b>일부 예산</b>':v==2?'<b>일부 추정</b>':'<b>실적</b>'):'<span class="e">추정</span>'}</td>`}).join('')}</tr>`).join('')}</tbody></table>`;
-for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);blab();$('bb').onclick=e=>{const b=e.target.dataset.b;if(b&&b!=bas)basis(b)};$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). 나머지는 ${anyAct?'올린 월 자료, ':''}공식 손익 파일의 값이거나 추정이에요.${C?`${C.noage25+C.noage26>.0005?` 연차를 몰라 100% 반영한 비중은 25년 ${(C.noage25*100).toFixed(1)}%, 26년 ${(C.noage26*100).toFixed(1)}%예요.`:''}${C.src25[0]>.9995&&C.src26[0]>.9995?'':`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';$('src').insertAdjacentHTML('beforeend',`<br><b>1)~${UP.length}) 번호가 붙은 항목은 로우데이터를 올려야 하는 비용</b>이에요.`);
+for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);blab();$('bb').onclick=e=>{const b=e.target.dataset.b;if(b&&b!=bas)basis(b)};$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). ${D.gl25?`25년 비용은 ${D.gl25.length==12?"":D.gl25.length+"개월이 "}26년과 같은 회계 ERP 원본 기준이고, `:""}나머지는 ${anyAct?'올린 월 자료, ':''}공식 손익 파일의 값이거나 추정이에요.${C?`${C.noage25+C.noage26>.0005?` 연차를 몰라 100% 반영한 비중은 25년 ${(C.noage25*100).toFixed(1)}%, 26년 ${(C.noage26*100).toFixed(1)}%예요.`:''}${C.src25[0]>.9995&&C.src26[0]>.9995?'':`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';$('src').insertAdjacentHTML('beforeend',`<br><b>1)~${UP.length}) 번호가 붙은 항목은 로우데이터를 올려야 하는 비용</b>이에요.`);
 pl();load('e26');
 let lw=0;const ro=new ResizeObserver(()=>{const w=$('mc').clientWidth;if(w==lw)return;lw=w;bars('mc',A25.map(prof),E.map(prof),'25년','26년');sim()});ro.observe($('mc'));
 }
@@ -18016,7 +18054,7 @@ def _mon_act(recs, year=2026, conf=None):
         if p[1] == "gl":   # 회계 ERP: 이미 부가세 제외. 물류비는 B2C 비중만큼만
             g = dict(rec["rows"][0])
             slp = g.pop("slp", 0)
-            g["comm"] = g.get("comm", 0) + conf.get("fix_comm", 0)
+            g["comm"] = g.get("comm", 0) + (conf.get("fix_comm", 0) if year >= 2026 else 0)   # 25년 원본은 고정 수수료 없이 공식 손익과 맞는다
             if share:
                 g["logi"], g["logiEst"] = slp * share.get(m, sum(share.values()) / len(share)), m not in share
             out["gl"][m] = g
@@ -18142,7 +18180,8 @@ def _gl_budget(sheet):
 
 
 def _gl_logis(sheet):
-    """물류보고서의 '월별 비용집행 현황' 시트면 (연도, {월: B2C 비중}), 아니면 None. 비중 = 당년 B2C (운송비+인건비) ÷ 전체."""
+    """물류보고서의 '월별 비용집행 현황' 시트면 {연도: {월: B2C 비중}}, 아니면 None. 비중 = B2C (운송비+인건비) ÷ 전체.
+    한 보고서에 당년과 전년이 함께 있어 두 해를 모두 읽는다(261229, 25년도 같은 기준으로 계산)."""
     import re
     rows = [[x.strip() if isinstance(x, str) else None if pd.isna(x) else x for x in row] for row in sheet.itertuples(index=False)]
     title = next((x for row in rows[:5] for x in row if isinstance(x, str) and "물류현황보고" in x), None)
@@ -18150,21 +18189,24 @@ def _gl_logis(sheet):
         return None
     y = re.search(r"(\d{2})년", title)
     num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
-    cols, year_kind, ch, tot = {}, "", "", {"B2B": {}, "B2C": {}}
+    cols, year_kind, ch, tot = {}, "", "", {(a, b): {} for a in ("당년", "전년") for b in ("B2B", "B2C")}
     for row in rows:
         ms = {int(x): j for j, x in enumerate(row) if num(x) and x in range(1, 13)}
         if len(ms) == 12:
-            cols = ms
+            cols, year_kind, ch = ms, "", ""   # 새 표가 시작되면 앞 표의 구분을 잊는다
         lab = [x for x in row[:4] if isinstance(x, str) and x]
-        year_kind = next((x for x in lab if x in ("당년", "전년", "전년비")), year_kind)
-        ch = next((x for x in lab if x in tot), ch)
-        if cols and ch and year_kind == "당년" and any(x in ("운송비", "인건비") for x in lab):
+        kind = next((x for x in lab if x in ("당년", "전년", "전년비")), None)
+        if kind:
+            year_kind, ch = kind, ""
+        ch = next((x for x in lab if x in ("B2B", "B2C")), ch)
+        if cols and (year_kind, ch) in tot and any(x in ("운송비", "인건비") for x in lab):
             for m, j in cols.items():
-                tot[ch][m] = tot[ch].get(m, 0) + (row[j] if num(row[j]) else 0)
-    share = {m: c / (c + tot["B2B"].get(m, 0)) for m, c in tot["B2C"].items() if c > 0}
-    if not share or not y:
+                tot[year_kind, ch][m] = tot[year_kind, ch].get(m, 0) + (row[j] if num(row[j]) else 0)
+    if not y:
         return None
-    return 2000 + int(y[1]), share
+    out = {2000 + int(y[1]) - back: {m: c / (c + tot[kind, "B2B"].get(m, 0)) for m, c in tot[kind, "B2C"].items() if c > 0}
+           for back, kind in enumerate(("당년", "전년"))}
+    return out if out[2000 + int(y[1])] else None
 
 
 def _gl_split(df, warns):
@@ -18215,15 +18257,23 @@ def _gl_parse(files, now_ym):
             hit = hit or b is not None or bool(lg)
         if not hit:
             raise ValueError(f"{name}: 기간별예산집행내역조회나 물류보고서 양식이 아니에요.")
-    for what, got in (("기간별예산집행내역조회", budget), ("물류보고서", logis)):
-        if len(got) > 1:
-            raise ValueError(f"{what} 자료가 {len(got)}개예요. 두 번 더해지지 않도록 1월부터의 누계 파일 하나만 올려 주세요.")
+    if len(logis) > 1:
+        raise ValueError(f"물류보고서가 {len(logis)}개예요. 가장 최근 달 하나만 올려 주세요. 전년 실적도 그 안에 있어요.")
     packs, rest = {}, None
     if budget:
-        mon, rest = _gl_split(budget[0][1], warns)
-        if not mon:
-            raise ValueError("전표일자와 집행금액을 읽지 못했어요. 파일을 확인해 주세요.")
-        skip = [ym for ym in mon if ym < "2026-01" or ym > now_ym]
+        mon, rests = {}, []
+        for name, b in budget:   # 25년과 26년 파일을 함께 올릴 수 있다. 같은 달이 겹치면 두 번 더해지므로 막는다
+            one, r = _gl_split(b, warns)
+            if not one:
+                raise ValueError(f"{name}: 전표일자와 집행금액을 읽지 못했어요. 파일을 확인해 주세요.")
+            both = sorted(set(one) & set(mon))
+            if both:
+                raise ValueError(f"{both[0]} 전표가 두 파일에 있어요. 두 번 더해지지 않도록 한 해에 1월부터의 누계 파일 하나만 올려 주세요.")
+            mon.update(one)
+            rests.append(r)
+        rest = pd.concat(rests).groupby(["귀속부서", "예산명"], as_index=False).sum()
+        mon = dict(sorted(mon.items()))
+        skip = [ym for ym in mon if ym < "2025-01" or ym > now_ym]
         if skip:
             warns.append(f"{skip[0]}~{skip[-1]} 전표는 대상 기간이 아니라 뺐어요.")
         for ym, v in mon.items():
@@ -18234,16 +18284,15 @@ def _gl_parse(files, now_ym):
                 continue
             packs[f"mon|gl|{ym}"] = {"rows": [v]}
     if logis:
-        y, share = logis[0][1]
-        for m, x in share.items():
-            if "2026-01" <= f"{y}-{m:02d}" <= now_ym:
+        for y, m, x in ((y, m, x) for y, share in logis[0][1].items() for m, x in share.items()):
+            if "2025-01" <= f"{y}-{m:02d}" <= now_ym:
                 packs[f"mon|lg|{y}-{m:02d}"] = {"rows": [{"b2c": round(x, 10)}]}
     return packs, warns, rest
 
 
 def _gl_upload_box(recs):
     ver = st.session_state.setdefault("gl_ver", 0)
-    ups = st.file_uploader("기간별예산집행내역조회(1월부터의 누계)와 물류보고서(최근 월)를 내려받은 그대로 올려 주세요. 하나씩 올려도 돼요.",
+    ups = st.file_uploader("기간별예산집행내역조회(1월부터의 누계)와 물류보고서(최근 월)를 내려받은 그대로 올려 주세요. 25년과 26년 파일을 함께 올려도 되고, 하나씩 올려도 돼요.",
                            type=["xlsx", "xls", "csv"], accept_multiple_files=True, key=f"gl_up_{ver}")
     if not ups:
         return
@@ -18261,20 +18310,25 @@ def _gl_upload_box(recs):
     gl = {k.split("|")[2]: v["rows"][0] for k, v in packs.items() if k.startswith("mon|gl|")}
     lg = {k.split("|")[2]: v["rows"][0]["b2c"] for k, v in packs.items() if k.startswith("mon|lg|")}
     if gl:
-        t = pd.DataFrame({f"{int(ym[5:])}월" if len({x[:4] for x in gl}) == 1 else ym: {n: v[k] for k, n in _GL_NAME.items()} for ym, v in sorted(gl.items())})
-        t.insert(0, "합계", t.sum(axis=1))
-        st.markdown("**항목별로 나눈 결과** (원, 부가세 제외)")
-        st.dataframe(t.style.format("{:,.0f}"), use_container_width=True, height=422)
+        for y in sorted({ym[:4] for ym in gl}, reverse=True):
+            t = pd.DataFrame({f"{int(ym[5:])}월": {n: v[k] for k, n in _GL_NAME.items()} for ym, v in sorted(gl.items()) if ym[:4] == y})
+            t.insert(0, "합계", t.sum(axis=1))
+            st.markdown(f"**{y}년 항목별로 나눈 결과** (원, 부가세 제외)")
+            st.dataframe(t.style.format("{:,.0f}"), use_container_width=True, height=422)
         old = [ym for ym, v in sorted(gl.items()) if f"mon|gl|{ym}" in recs and recs[f"mon|gl|{ym}"]["rows"][0] != v]
         if old:
             st.info(f"이미 올린 달 중 {', '.join(old)}은 금액이 달라져서 새 값으로 바뀌어요.")
         have = set(lg) | {k.split("|")[2] for k in recs if k.startswith("mon|lg|")}
-        miss = [ym for ym in sorted(gl) if ym not in have]
-        if miss:
+        for y in sorted({ym[:4] for ym in gl}):
+            miss = [ym for ym in sorted(gl) if ym[:4] == y and ym not in have]
+            if not miss:
+                continue
             st.warning(f"{', '.join(miss)}은 물류보고서의 B2C 비중이 없어요. "
-                       + ("올린 달들의 평균 비중으로 물류비를 추정해요." if have else "물류보고서를 올리기 전까지 물류비는 추정값을 그대로 써요."))
+                       + ("그 해에 올린 달들의 평균 비중으로 물류비를 추정해요." if any(x[:4] == y for x in have) else
+                          f"물류보고서를 올리기 전까지 물류비는 {'공식 손익 값' if y == '2025' else '추정값'}을 그대로 써요."))
     if lg:
-        st.markdown("**물류비 중 온라인(B2C) 비중**: " + ", ".join(f"{int(ym[5:])}월 {x:.1%}" for ym, x in sorted(lg.items())))
+        for y in sorted({ym[:4] for ym in lg}, reverse=True):
+            st.markdown(f"**{y}년 물류비 중 온라인(B2C) 비중**: " + ", ".join(f"{int(ym[5:])}월 {x:.1%}" for ym, x in sorted(lg.items()) if ym[:4] == y))
     if rest is not None and len(rest):
         with st.expander(f"손익에 넣지 않은 온라인 부서 금액 {len(rest)}종 확인하기"):
             st.caption("부서나 예산명이 바뀌어 빠진 비용이 없는지 봐 주세요.")
@@ -18494,7 +18548,7 @@ def render_mon_upload():
     years = sorted({k.split("|")[2][:4] for k in recs} | {"2026"}, reverse=True)
     yr = st.selectbox("연도", years, key="mon_yr") if len(years) > 1 else years[0]
     st.dataframe(_mon_status(recs, yr), hide_index=True, use_container_width=True)
-    st.caption(f"{yr}년 기준이에요. 빈 칸은 아직 안 올린 달이고, 손익계산서에서는 추정값을 써요. \"회계\"는 회계 ERP 비용에 들어 있다는 뜻이에요. \"예산 포함\"은 실제금액이 비어 월예산으로 계산하는 줄이 있다는 뜻이에요.")
+    st.caption(f"{yr}년 기준이에요. 빈 칸은 아직 안 올린 달이고, 손익계산서에서는 {'공식 손익 파일 값' if yr == '2025' else '추정값'}을 써요. \"회계\"는 회계 ERP 비용에 들어 있다는 뜻이에요. \"예산 포함\"은 실제금액이 비어 월예산으로 계산하는 줄이 있다는 뜻이에요.")
     if recs:
         last = max(recs.values(), key=lambda r: r["updated_at"] or "")
         name = (get_user(last["who"]) or {}).get("display_name") or last["who"]
