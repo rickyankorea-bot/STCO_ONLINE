@@ -19350,9 +19350,9 @@ def _kpi_build(year, sales, same, plan, ads, ads_py, names, last, merges, cum):
         put("p3", f"{y1}년 광고비 비율", "p", [div(add(ad_p, 12), sum(p)) if full(ad_p, 12) else None, div(add(ad_p, done), add(p, done)) if full(ad_p, done) else None]
             + [div(a, c) for a, c in zip(ad_p, p)])
 
-    def media(b, mask, by):
-        """광고비를 매체별(또는 매장별)로 나눈 접는 줄. 광고비 줄 바로 아래에 넣는다."""
-        g = A[mask(A)]
+    def media(b, mask, by, f, src, under, kind):
+        """광고비를 매체별(또는 매장별)로 나눈 줄(엑셀의 회색 영역). 평소에는 숨기고 '채널별 광고비 보기'를 누르면 보인다. f = 광고비 표, under = 이 줄 바로 아래에 넣는다."""
+        g = f[mask(f)]
         if g.empty:
             return
         lab = g["매체"] if by == "매체" else g["_채널"] + g["매체"].map(lambda x: "" if x in ("몰 광고", "기타", "") else f" {x}")
@@ -19361,14 +19361,14 @@ def _kpi_build(year, sales, same, plan, ads, ads_py, names, last, merges, cum):
         body = []
         for n, r in t.iterrows():
             v = [float(r.get(m, 0) or 0) if r.get(m, 0) == r.get(m, 0) else 0.0 for m in range(1, 13)]
-            v = [v[m - 1] if m in ads and ads[m]["rows"] is not None else None for m in range(1, 13)]
-            body.append({"b": b, "k": "md", "n": str(n), "t": "a", "v": [add(v, 12), add(v, done) if full(v, done) else None] + v, "par": f"{b}-md"})
-        at = max(i for i, r in enumerate(rows) if r["b"] == b and r["k"] == "ad") + 1
+            v = [v[m - 1] if m in src and src[m]["rows"] is not None else None for m in range(1, 13)]
+            body.append({"b": b, "k": kind, "n": str(n), "t": "a", "v": [add(v, 12), add(v, done) if full(v, done) else None] + v, "par": f"{b}-md"})
+        at = max(i for i, r in enumerate(rows) if r["b"] == b and r["k"] == under) + 1
         rows[at:at] = body
 
     tot = [ads[m]["tot"] if m in ads else None for m in range(1, 13)]
     block("all", "전체", None, tot, [ads_py[m]["tot"] if m in ads_py else None for m in range(1, 13)])
-    gap = [ads[m]["gap"] if m in ads else None for m in range(1, 13)]
+    gap = [(ads[m]["gap"] if abs(ads[m]["gap"]) >= 10_000 else 0.0) if m in ads else None for m in range(1, 13)]   # 원 단위 반올림 차이는 0으로
     if any(abs(x or 0) >= 10_000 for x in gap):
         at = next(i for i, r in enumerate(rows) if r["k"] == "ad") + 1
         rows.insert(at, {"b": "all", "k": "gap", "n": "부족한 차액", "t": "a", "v": [add(gap, 12), add(gap, done) if full(gap, done) else None] + gap, "par": ""})
@@ -19381,7 +19381,8 @@ def _kpi_build(year, sales, same, plan, ads, ads_py, names, last, merges, cum):
             continue
         block(b, title, mk, adm(A, ads, mk), adm(B, ads_py, mk))
         if by:
-            media(b, mk, by)
+            media(b, mk, by, A, ads, "ad", "md")
+            media(b, mk, by, B, ads_py, "p2", "md2")
         if b not in ("direct", "vendor", "etc") and not (b == "nv" and not merges[1]):
             continue
         size = S[mk(S)].groupby("매장코드")["v"].sum()
@@ -19416,7 +19417,8 @@ tr.head td{border-right:0}tr.head.all th,tr.head.all td{background:#111}tr.head.
 tr.plan th,tr.sale th,tr.ad th{font-weight:700}tr.plan td{color:#48484a}tr.sale td{font-weight:700}tr.ad td{font-weight:700;color:#0b57a4}
 tr.sale th,tr.sale td{background:#fffbe9}tr.ad th,tr.ad td{background:#eff6fe}
 tr.ach th,tr.adr th,tr.sg th,tr.ag th{padding-left:22px;color:#48484a}
-tr.md th,tr.gap th{padding-left:34px;color:#48484a}tr.gap th,tr.gap td{color:#b3261e;font-weight:600;background:#fff5f4}
+tr.md th,tr.md2 th,tr.gap th{padding-left:30px;color:#48484a}tr.md th,tr.md td,tr.md2 th,tr.md2 td{background:#e4e4e8}
+.bar button:disabled{color:#a1a1a6;cursor:default}#md[data-on="1"],#st[data-on="1"]{background:#0066cc;color:#fff;border-color:#0066cc}tr.gap th,tr.gap td{color:#b3261e;font-weight:600;background:#fff5f4}
 tr.p1 th,tr.p2 th,tr.p3 th,tr.p1 td,tr.p2 td,tr.p3 td{color:#6e6e73;background:#fafafa}tr.p1 th,tr.p1 td{border-top:1px solid #d9d9de}
 .up{color:#1f8a4c}.dn{color:#c62828}.bud{font-style:italic;color:#8a6d00!important}.x{display:none}
 button.t{font:inherit;font-size:12px;border:0;background:none;color:#0066cc;cursor:pointer;padding:0 0 0 8px}tr.head button.t{color:#fff;text-decoration:underline}
@@ -19427,7 +19429,7 @@ def _kpi_html(rows, live, unit, ads, cum):
     import html as H
     kids = {r["par"] for r in rows if r["par"]}
     heads = ["연간", f"누계<br><small>1~{cum}월</small>" if cum else "누계"] + [f"{m}월" + ("<br><small>진행 중</small>" if m == live else "") for m in range(1, 13)]
-    out = [_KPI_CSS, '<div class="bar"><button id="o">모두 펼치기</button><button id="c">모두 접기</button>',
+    out = [_KPI_CSS, '<div class="bar"><button id="md" aria-expanded="false">채널별 광고비 보기</button><button id="st" aria-expanded="false">외부 매장별 실적 보기</button>',
            f'<span class="u">금액: {unit} / 부가세 포함</span></div><div class="w"><table><thead><tr><th>지표</th>',
            "".join(f'<th class="{"c1" if i == 0 else "c2" if i == 1 else ""}">{h}</th>' for i, h in enumerate(heads)), "</tr></thead><tbody>"]
     for r in rows:
@@ -19436,8 +19438,6 @@ def _kpi_html(rows, live, unit, ads, cum):
         btn = ""
         if r["k"] == "head" and f"{r['b']}-st" in kids:
             btn = f'<button class="t" data-g="{H.escape(r["b"])}-st" data-n="매장별">매장별 보기</button>'
-        if r["k"] == "ad" and not par and f"{r['b']}-md" in kids:
-            btn = f'<button class="t" data-g="{H.escape(r["b"])}-md" data-n="{"매체별" if r["b"] in ("own", "nv") else "매장별"}">{"매체별" if r["b"] in ("own", "nv") else "매장별"} 보기</button>'
         out.append(f'<tr class="{cl}"><th scope="row">{name}{btn}</th>')
         if r["k"] == "head":
             out.append('<td colspan="14"></td>')
@@ -19451,11 +19451,15 @@ def _kpi_html(rows, live, unit, ads, cum):
             out.append(f'<td class="{" ".join(c)}">{_kpi_cell(v, r["t"], unit)}{star}</td>')
         out.append("</tr>")
     out.append("""</tbody></table></div><script>
-const B=[...document.querySelectorAll('button.t')];
-const set=(b,on)=>{b.dataset.on=on?1:'';b.textContent=b.dataset.n+(on?' 접기':' 보기');b.setAttribute('aria-expanded',on);
-document.querySelectorAll('tr.x,tr[data-x]').forEach(r=>{if(r.classList.contains('g_'+b.dataset.g)){r.dataset.x=1;r.classList.toggle('x',!on)}})};
-B.forEach(b=>{b.setAttribute('aria-expanded',false);b.onclick=()=>set(b,!b.dataset.on)});
-document.getElementById('o').onclick=()=>B.forEach(b=>set(b,true));document.getElementById('c').onclick=()=>B.forEach(b=>set(b,false));
+const $=i=>document.getElementById(i),R=[...document.querySelectorAll('tr.x')],B=[...document.querySelectorAll('button.t')];
+const show=(f,on)=>R.forEach(r=>{if(f(r))r.classList.toggle('x',!on)});
+const lab=(b,n,on)=>{b.dataset.on=on?1:'';b.textContent=n+(on?' 숨기기':' 보기');b.setAttribute('aria-expanded',on)};
+const isM=r=>r.matches('.md,.md2'),one=(b,on)=>{lab(b,'매장별',on);show(r=>r.classList.contains('g_'+b.dataset.g),on);lab($('st'),'외부 매장별 실적',B.every(x=>x.dataset.on))};
+if(!R.some(isM)){$('md').disabled=true;$('md').title='이 해의 매장별 광고비 자료가 아직 없어요'}
+if(!B.length)$('st').style.display='none';
+$('md').onclick=()=>{const on=!$('md').dataset.on;lab($('md'),'채널별 광고비',on);show(isM,on)};
+B.forEach(b=>{b.setAttribute('aria-expanded',false);b.onclick=()=>one(b,!b.dataset.on)});
+$('st').onclick=()=>{const on=!$('st').dataset.on;B.forEach(b=>one(b,on))};
 </script>""")
     return "".join(out)
 
@@ -19480,7 +19484,7 @@ def _kpi_excel(rows, year, live, unit, cum):
     nf = {"m": "#,##0", "a": "#,##0" if unit == "천원" else "#,##0.0", "p": "0.0%", "g": "+0.0%;[Red]-0.0%;0.0%"}
     for i, r in enumerate(rows, 5):
         head, sub = r["k"] == "head", bool(r["par"])
-        bg = ("DFE8F3" if sub else "111111" if r["b"] == "all" else "1F3A5F") if head else {"sale": "FFFBE9", "ad": "EFF6FE", "gap": "FFF5F4", "p1": "FAFAFA", "p2": "FAFAFA", "p3": "FAFAFA"}.get(r["k"])
+        bg = ("DFE8F3" if sub else "111111" if r["b"] == "all" else "1F3A5F") if head else {"sale": "FFFBE9", "ad": "EFF6FE", "gap": "FFF5F4", "md": "E4E4E8", "md2": "E4E4E8", "p1": "FAFAFA", "p2": "FAFAFA", "p3": "FAFAFA"}.get(r["k"])
         for j in range(1, 16):
             v = r["n"] if j == 1 else r["v"][j - 2] if r["v"] else None
             if j > 1 and v is not None and r["t"] in "ma":
@@ -19492,7 +19496,7 @@ def _kpi_excel(rows, year, live, unit, cum):
                 c.fill = fill(bg)
             c.border = Border(bottom=thin, right=Side(style="medium", color="8E8E93") if j == 3 else None)
             if j == 1:
-                c.alignment = Alignment(indent={"ach": 1, "adr": 1, "sg": 1, "ag": 1, "md": 2, "gap": 2}.get(r["k"], 0))
+                c.alignment = Alignment(indent={"ach": 1, "adr": 1, "sg": 1, "ag": 1, "md": 2, "md2": 2, "gap": 2}.get(r["k"], 0))
             elif r["t"]:
                 c.number_format = nf[r["t"]]
         if sub:
