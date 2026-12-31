@@ -14104,10 +14104,11 @@ def render_own_vs_ext(df):
 #     마감을 지켰는지는 담당자가 확인을 요청한 때(rqd)로 본다. 요청자가 늦게 확인해도 담당자가 늦은 것이 되지 않는다.
 #   · 루틴 업무(261231) = 매주·매월 반복되는 일. 규칙(ww_rout)을 등록하면 지정일에 담당자마다 한 건씩(ww_rdo) 만들어진다. 평가하지 않는다.
 #     예약 실행이 없으므로 누군가 ERP를 열 때 지정일이 된 것을 만든다(_ww_rgen). id가 규칙|회차|담당자라 여러 명이 동시에 열어도 한 건이다.
+#     마감이 주말이나 공휴일이면 다음 근무일로 D-DAY 자체를 옮긴다(261231 확정). 지연 표시와 시간 준수 평균도 옮긴 날 기준.
 #     회차(ym) = 매월은 '2026-12', 매주는 그 주 월요일 날짜. 날짜 계산(_ww_rplan)은 화면의 rPlan과 같아야 한다.
 #   · 기한준수(261231) = 성과 관리의 칸. 최종 마감일과 실제로 끝낸 날의 차이. 화면에서 계산한다.
 # ==============================================================================
-_WW_SCHEMA = 10
+_WW_SCHEMA = 11
 _WW_TABLES = {
     "ww_projects": ["id", "name", "cat", "start_d", "end_d", "po", "approver", "hyp", "phases",
                     "archived", "created_by", "created_at", "members", "open_d", "close_d",
@@ -14142,6 +14143,26 @@ _WW_RANKS = ["", "부장", "차장", "과장", "대리", "사원"]
 _WW_CATS = ["자사몰 기획전", "상품 운영", "콘텐츠·SNS", "외부몰", "기타"]   # 처음 값. 고친 뒤에는 ww_settings
 
 
+# 평일 공휴일(대체공휴일·선거일 포함). 루틴 업무의 마감을 옮길 때 쓴다. 임시공휴일이 정해지면 여기와 화면(_WW_HTML의 hol)에 함께 추가한다
+_WW_HOL = {
+    "2026-01-01": "신정", "2026-02-16": "설 연휴", "2026-02-17": "설 연휴", "2026-02-18": "설 연휴", "2026-03-02": "대체공휴일",
+    "2026-05-01": "노동절", "2026-05-05": "어린이날", "2026-05-25": "대체공휴일", "2026-06-03": "지방선거일", "2026-07-17": "제헌절",
+    "2026-08-17": "대체공휴일", "2026-09-24": "추석 연휴", "2026-09-25": "추석 연휴", "2026-10-05": "대체공휴일", "2026-10-09": "한글날",
+    "2026-12-25": "성탄절", "2027-01-01": "신정", "2027-02-08": "설 연휴", "2027-02-09": "대체공휴일", "2027-03-01": "삼일절",
+    "2027-05-03": "대체공휴일", "2027-05-05": "어린이날", "2027-05-13": "부처님오신날", "2027-07-19": "대체공휴일", "2027-08-16": "대체공휴일",
+    "2027-09-14": "추석 연휴", "2027-09-15": "추석 연휴", "2027-09-16": "추석 연휴", "2027-10-04": "대체공휴일", "2027-10-11": "대체공휴일",
+    "2027-12-27": "대체공휴일", "2028-01-26": "설 연휴", "2028-01-27": "설 연휴", "2028-01-28": "설 연휴", "2028-03-01": "삼일절",
+    "2028-04-12": "국회의원 선거일", "2028-05-01": "노동절", "2028-05-02": "부처님오신날", "2028-05-05": "어린이날", "2028-06-06": "현충일",
+    "2028-07-17": "제헌절", "2028-08-15": "광복절", "2028-10-02": "추석 연휴", "2028-10-03": "개천절", "2028-10-04": "추석 연휴",
+    "2028-10-05": "대체공휴일", "2028-10-09": "한글날", "2028-12-25": "성탄절", "2029-01-01": "신정", "2029-02-12": "설 연휴",
+    "2029-02-13": "설 연휴", "2029-02-14": "설 연휴", "2029-03-01": "삼일절", "2029-05-01": "노동절", "2029-05-07": "대체공휴일",
+    "2029-05-21": "대체공휴일", "2029-06-06": "현충일", "2029-07-17": "제헌절", "2029-08-15": "광복절", "2029-09-21": "추석 연휴",
+    "2029-09-24": "대체공휴일", "2029-10-03": "개천절", "2029-10-09": "한글날", "2029-12-25": "성탄절", "2030-01-01": "신정",
+    "2030-02-04": "설 연휴", "2030-02-05": "대체공휴일", "2030-03-01": "삼일절", "2030-03-27": "대통령 선거일", "2030-05-01": "노동절",
+    "2030-05-06": "대체공휴일", "2030-05-09": "부처님오신날", "2030-06-06": "현충일", "2030-06-12": "지방선거일", "2030-07-17": "제헌절",
+    "2030-08-15": "광복절", "2030-09-11": "추석 연휴", "2030-09-12": "추석 연휴", "2030-09-13": "추석 연휴", "2030-10-03": "개천절",
+    "2030-10-09": "한글날", "2030-12-25": "성탄절",
+}
 _WW_TPL_OLD = ("d8d6189352744291de59c29a88a8ce41", "e8edc8da69d4b4f373ff4e5b60052ce5")   # 이전 버전 기본 템플릿의 지문(내용이 그대로인지 확인용)
 
 
@@ -14236,6 +14257,7 @@ def _ww_ensure_tables(schema):
                 if c not in have:
                     d = "?" if (t, c) == ("ww_projects", "tpl") else ""   # 이미 있던 프로젝트는 어떤 템플릿으로 만들었는지 알 수 없다
                     conn.exec_driver_sql(f'ALTER TABLE "{t}" ADD COLUMN "{c}" TEXT DEFAULT \'{d}\'')
+        _ww_rfix(conn)
         conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS "ww_tasks_pid" ON "ww_tasks" ("pid")')
         conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS "ww_comments_tid" ON "ww_comments" ("tid")')
         conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS "ww_links_tid" ON "ww_links" ("tid")')
@@ -14418,19 +14440,35 @@ def _ww_rstep(cyc, k, n=1):
     return f"{m // 12:04d}-{m % 12 + 1:02d}"
 
 
-def _ww_rplan(cyc, day, due, k):
-    """회차 k의 (부여일, 마감일). 매월은 마감이 주말이면 앞 금요일로 당기고, 부여일은 마감보다 늦지 않게 한다."""
+def _ww_rplan(cyc, day, due, k, old=False):
+    """회차 k의 (부여일, 마감일). 마감이 주말이나 공휴일이면 다음 근무일로 옮긴다. old = 261231 이전 규칙(매월만 앞 금요일로 당김)."""
     import calendar
-    if cyc == "w":
-        a = datetime.strptime(k, "%Y-%m-%d")
-        return tuple((a + timedelta(days=x)).strftime("%Y-%m-%d") for x in (day - 1, due - 1 + (7 if due < day else 0)))
 
     def on(m, x):
         y, z = int(m[:4]), int(m[5:7])
         return datetime(y, z, min(x, calendar.monthrange(y, z)[1]))
-    b = on(_ww_rstep("m", k) if due < day else k, due)
-    b -= timedelta(days=max(0, b.weekday() - 4))
-    return min(on(k, day), b).strftime("%Y-%m-%d"), b.strftime("%Y-%m-%d")
+    if cyc == "w":
+        a, b = (datetime.strptime(k, "%Y-%m-%d") + timedelta(days=x) for x in (day - 1, due - 1 + (7 if due < day else 0)))
+    else:
+        a, b = on(k, day), on(_ww_rstep("m", k) if due < day else k, due)
+    if old:
+        b -= timedelta(days=max(0, b.weekday() - 4) if cyc != "w" else 0)
+    else:
+        while b.weekday() > 4 or b.strftime("%Y-%m-%d") in _WW_HOL:
+            b += timedelta(days=1)
+    return min(a, b).strftime("%Y-%m-%d"), b.strftime("%Y-%m-%d")
+
+
+def _ww_rfix(conn):
+    """이전 규칙으로 마감이 잡힌, 아직 끝나지 않은 루틴 업무를 새 규칙의 마감으로 맞춘다. 이미 맞는 것은 건드리지 않는다."""
+    for x in _ww_rows(conn, 'SELECT o."id",o."ym",o."due" AS "had",r."cyc",r."day",r."due" FROM "ww_rdo" o JOIN "ww_rout" r ON r."id"=o."rid" '
+                            'WHERE o."done_at"=\'\' AND r."deleted"<>\'Y\''):
+        if (len(x["ym"]) > 7) != (x["cyc"] == "w"):   # 부여된 뒤에 주기를 바꾼 것
+            continue
+        a = (x["cyc"], int(x["day"]), int(x["due"]), x["ym"])
+        new = _ww_rplan(*a)[1]
+        if x["had"] != new and x["had"] == _ww_rplan(*a, old=True)[1]:
+            conn.execute(text('UPDATE "ww_rdo" SET "due"=:d WHERE "id"=:i AND "done_at"=\'\''), {"d": new, "i": x["id"]})
 
 
 def _ww_rgen(active):
@@ -15522,7 +15560,7 @@ def _ww_load(me, is_admin, scope=frozenset(), chief="", active=None):
             conn, 'SELECT * FROM "ww_design" WHERE "deleted"<>\'Y\' AND "st"=\'done\' ORDER BY "done_at" DESC LIMIT 500')
         rt = _ww_rows(conn, 'SELECT * FROM "ww_rout" WHERE "deleted"<>\'Y\' ORDER BY "created_at","id"')
         rd = _ww_rows(conn, 'SELECT * FROM "ww_rdo" WHERE "skip"<>\'Y\' AND "rid" IN (SELECT "id" FROM "ww_rout" WHERE "deleted"<>\'Y\') '
-                            'AND ("done_at"=\'\' OR "due">=:d) ORDER BY "due","id"', d=(now_kst() - timedelta(days=400)).strftime("%Y-%m-%d"))
+                            'ORDER BY "due","id"')   # 성과 관리의 평균에 쓰므로 지난 기록을 모두 보낸다
         so = _ww_rows(conn, 'SELECT "id","body" FROM "ww_settings" WHERE "id" LIKE \'dorder:%\'')
         cs = _ww_rows(conn, f'SELECT * FROM "ww_comments" WHERE "tid" IN ({tsk}) ORDER BY "created_at","id"')
         ls = _ww_rows(conn, f'SELECT * FROM "ww_links" WHERE "tid" IN ({tsk}) ORDER BY "created_at","id"')
@@ -15583,13 +15621,15 @@ def _ww_load(me, is_admin, scope=frozenset(), chief="", active=None):
     J = lambda v, e: _ww_json(v, e)
     recent = (now_kst() - timedelta(days=10)).strftime("%Y-%m-%d")
     see = scope | {me}
+    long = (now_kst() - timedelta(days=100)).strftime("%Y-%m-%d")
     mine_r = {r["id"] for r in rt if boss or r["created_by"] == me}
     des = {
         "rout": [{**{k: r[k] or "" for k in ("id", "name", "cyc", "brief")}, "who": _ww_list(r["who"]), "day": int(r["day"]), "due": int(r["due"]),
                   "refs": J(r["refs"], []), "by": r["created_by"], "on": r["active"] == "Y", "mgr": r["id"] in mine_r}
                  for r in rt if r["id"] in mine_r or see & set(_ww_list(r["who"]))],
-        "rdo": [{**{k: x[k] or "" for k in ("id", "rid", "ym", "who", "name", "brief", "at", "due", "done_at", "url")},
-                 "refs": J(x["refs"], []), "by": x["created_by"]} for x in rd if x["rid"] in mine_r or x["who"] in see],
+        "rdo": [{**{k: x[k] or "" for k in ("id", "rid", "ym", "who", "name", "at", "due", "done_at", "url")}, "by": x["created_by"],
+                 # 오래된 완료 기록은 가볍게(할 일은 화면이 규칙에서 읽는다)
+                 **({"brief": "", "refs": []} if x["done_at"] and x["due"] < long else {"brief": x["brief"] or "", "refs": J(x["refs"], [])})} for x in rd if x["rid"] in mine_r or x["who"] in see],
         "design": [{**{k: x[k] or "" for k in ("id", "title", "kind", "due", "slot", "sales", "brief", "lead", "st")}, "by": x["requester"],
                     "at": x["created_at"][:16], "done_at": x["done_at"] or "", "pri": int(x["pri"] or 0), "fix": int(x["fix"] or 0),
                     "first": x["first"] == "Y", "v": J(x["v"], {}), "ref": "", **{k: J(x[k], []) for k in ("files", "refs", "out", "log")}} for x in ds],
@@ -16661,10 +16701,14 @@ function dMine() {
    ym = 회차 이름. 매월은 '2026-12', 매주는 그 주 월요일 날짜 '2026-12-21' */
 function ymAdd(ym, n) { return new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1 + n, 1)).toISOString().slice(0, 7); }
 function rDay(ym, n) { var l = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).getUTCDate(); return ym + '-' + ('0' + Math.min(n, l)).slice(-2); }
-/* 마감이 주말이면 앞 금요일로 당긴다. 마감 날짜가 부여일보다 앞이면 다음 달 마감. 부여일은 마감보다 늦을 수 없다 */
+/* 평일 공휴일(대체공휴일·선거일 포함, 2026~2030). 나중에 정해지는 임시공휴일은 없으므로 정해지면 추가한다. app.py의 _WW_HOL과 같아야 한다 */
+function hol(d) { return (hol.m = hol.m || { '2026-01-01': '신정', '2026-02-16': '설 연휴', '2026-02-17': '설 연휴', '2026-02-18': '설 연휴', '2026-03-02': '대체공휴일', '2026-05-01': '노동절', '2026-05-05': '어린이날', '2026-05-25': '대체공휴일', '2026-06-03': '지방선거일', '2026-07-17': '제헌절', '2026-08-17': '대체공휴일', '2026-09-24': '추석 연휴', '2026-09-25': '추석 연휴', '2026-10-05': '대체공휴일', '2026-10-09': '한글날', '2026-12-25': '성탄절', '2027-01-01': '신정', '2027-02-08': '설 연휴', '2027-02-09': '대체공휴일', '2027-03-01': '삼일절', '2027-05-03': '대체공휴일', '2027-05-05': '어린이날', '2027-05-13': '부처님오신날', '2027-07-19': '대체공휴일', '2027-08-16': '대체공휴일', '2027-09-14': '추석 연휴', '2027-09-15': '추석 연휴', '2027-09-16': '추석 연휴', '2027-10-04': '대체공휴일', '2027-10-11': '대체공휴일', '2027-12-27': '대체공휴일', '2028-01-26': '설 연휴', '2028-01-27': '설 연휴', '2028-01-28': '설 연휴', '2028-03-01': '삼일절', '2028-04-12': '국회의원 선거일', '2028-05-01': '노동절', '2028-05-02': '부처님오신날', '2028-05-05': '어린이날', '2028-06-06': '현충일', '2028-07-17': '제헌절', '2028-08-15': '광복절', '2028-10-02': '추석 연휴', '2028-10-03': '개천절', '2028-10-04': '추석 연휴', '2028-10-05': '대체공휴일', '2028-10-09': '한글날', '2028-12-25': '성탄절', '2029-01-01': '신정', '2029-02-12': '설 연휴', '2029-02-13': '설 연휴', '2029-02-14': '설 연휴', '2029-03-01': '삼일절', '2029-05-01': '노동절', '2029-05-07': '대체공휴일', '2029-05-21': '대체공휴일', '2029-06-06': '현충일', '2029-07-17': '제헌절', '2029-08-15': '광복절', '2029-09-21': '추석 연휴', '2029-09-24': '대체공휴일', '2029-10-03': '개천절', '2029-10-09': '한글날', '2029-12-25': '성탄절', '2030-01-01': '신정', '2030-02-04': '설 연휴', '2030-02-05': '대체공휴일', '2030-03-01': '삼일절', '2030-03-27': '대통령 선거일', '2030-05-01': '노동절', '2030-05-06': '대체공휴일', '2030-05-09': '부처님오신날', '2030-06-06': '현충일', '2030-06-12': '지방선거일', '2030-07-17': '제헌절', '2030-08-15': '광복절', '2030-09-11': '추석 연휴', '2030-09-12': '추석 연휴', '2030-09-13': '추석 연휴', '2030-10-03': '개천절', '2030-10-09': '한글날', '2030-12-25': '성탄절' })[d] || ''; }
+/* 마감이 주말이나 공휴일이면 다음 근무일로 D-DAY 자체를 옮긴다(mv = 원래 날짜). 그래서 지연 표시와 시간 준수도 모두 옮긴 날 기준이다. 마감 날짜가 부여일보다 앞이면 다음 달 마감 */
+function dayOff(d) { return toD(d).getUTCDay() % 6 === 0 ? '주말' : hol(d) ? '공휴일(' + hol(d) + ')' : ''; }
+function workDay(d) { while (dayOff(d)) d = plus(d, 1); return d; }
 function rPer(r, d) { return r.cyc === 'w' ? plus(d, -((toD(d).getUTCDay() + 6) % 7)) : d.slice(0, 7); }
 function rStep(r, k, n) { return r.cyc === 'w' ? plus(k, 7 * n) : ymAdd(k, n); }
-function rPlan(r, ym) { if (r.cyc === 'w') return { ym: ym, at: plus(ym, r.day - 1), due: plus(ym, r.due - 1 + (r.due < r.day ? 7 : 0)) }; var due = weekday(rDay(r.due < r.day ? ymAdd(ym, 1) : ym, r.due)), at = rDay(ym, r.day); return { ym: ym, at: at > due ? due : at, due: due }; }
+function rPlan(r, ym) { if (r.cyc === 'w') return { ym: ym, at: plus(ym, r.day - 1), due: workDay(plus(ym, r.due - 1 + (r.due < r.day ? 7 : 0))), mv: dayOff(plus(ym, r.due - 1 + (r.due < r.day ? 7 : 0))) ? plus(ym, r.due - 1 + (r.due < r.day ? 7 : 0)) : '' }; var d0 = rDay(r.due < r.day ? ymAdd(ym, 1) : ym, r.due), due = workDay(d0); return { ym: ym, at: rDay(ym, r.day), due: due, mv: due !== d0 ? d0 : '' }; }
 function rNext(r, after) { for (var i = 0, ym = rPer(r, after); i < 4; i++) { var p = rPlan(r, rStep(r, ym, i)); if (p.at > after) return p; } }
 function rN(n, w) { return w ? '월화수목금'[n - 1] + '요일' : n === 31 ? '말일' : n + '일'; }
 function rWhen(r) { var w = r.cyc === 'w'; return (w ? '매주 ' : '매월 ') + rN(r.day, w) + ' 부여 · ' + (r.due < r.day ? w ? '다음 주 ' : '다음 달 ' : '') + rN(r.due, w) + ' 마감'; }
@@ -16680,10 +16724,15 @@ function rRow(o, own, up) {
     h('span.grow', null, h('b', null, up ? rMon(o.ym) + ' · ' + nm(o.who) : o.name), !up && h('span', { style: 'display:block;font-size:13px;color:#6e6e73' }, rPart(o.ym) + ' · ' + md(o.at) + ' 부여' + (own ? '' : ' · 담당 ' + nm(o.who)) + ' · 마감 ' + mdw(o.due))), h('span.dd.' + (d.c || 'z'), null, d.l));
 }
 function rSort(L) { return L.slice().sort(function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : nm(a.who) < nm(b.who) ? -1 : 1; }); }
-/* 내 업무와 개인별 보기에 나오는 이번 루틴 업무 */
+/* 내 업무와 개인별 보기: 맡은 루틴 업무를 항상 보여준다. 이번 것을 끝냈거나 아직 부여 전이어도 '내가 정기적으로 하는 일'로 남아 있다 */
+function rCyc(r) { return h('span.dsrc.c', { style: 'margin-right:7px;vertical-align:1px' }, r.cyc === 'w' ? '매주' : '매월'); }
 function rMine(w) {
-  var L = rSort(A.rdo.filter(function (o) { return o.who === w && !o.done_at; })); if (!L.length) return null;
-  return h('section', { style: 'margin-top:22px' }, h('h2', { style: 'margin-bottom:10px' }, '루틴 업무 ', h('span.n', null, L.length), h('small.hs', null, '매주·매달 반복되는 일이라 위 숫자에는 들어가지 않아요')), h('div.card', null, L.map(function (o) { return rRow(o, true); })));
+  var R = A.rout.filter(function (r) { return r.on && r.who.indexOf(w) >= 0; }), U = rSort(A.rdo.filter(function (o) { return o.who === w && !o.done_at; })), sm = 'display:block;font-size:13px;color:#6e6e73'; if (!R.length && !U.length) return null;
+  var rest = R.filter(function (r) { return !U.some(function (o) { return o.rid === r.id; }); }).map(function (r) { return { r: r, n: rNext(r, A.today), o: A.rdo.filter(function (o) { return o.rid === r.id && o.who === w; }).sort(function (a, b) { return a.at < b.at ? 1 : -1; })[0] }; }).sort(function (a, b) { return a.n.at < b.n.at ? -1 : 1; });
+  return h('section', { style: 'margin-top:22px' }, h('h2', { style: 'margin-bottom:10px' }, (w === A.me ? '내가 정기적으로 하는 루틴 업무 ' : '정기적으로 하는 루틴 업무 '), h('span.n', null, R.length), h('small.hs', null, U.length ? '지금 할 일 ' + U.length + '건' : '지금 할 일은 없어요')), h('div.card', null,
+    U.map(function (o) { var r = A.rout.filter(function (y) { return y.id === o.rid; })[0], d = dday({ status: '대기', due: o.due });
+      return h('button.row', { k: 'zo' + o.id, onclick: function () { rtOpen('o', o.id); } }, h('span.chip.' + (rBad(o) ? 's5' : 'sr'), null, rBad(o) ? '지연' : '할 일'), h('span.grow', null, r && rCyc(r), h('b', null, o.name), h('span', { style: sm }, (r ? rWhen(r) + ' · ' : '') + rPart(o.ym) + ' 마감 ' + mdw(o.due))), h('span.dd.' + (d.c || 'z'), null, d.l)); }),
+    rest.map(function (x) { return h('button.row', { k: 'zr' + x.r.id, onclick: function () { rtOpen('r', x.r.id); } }, h('span.chip.' + (x.o ? 's4' : 's0'), null, x.o ? '완료' : '예정'), h('span.grow', null, rCyc(x.r), h('b', null, x.r.name), h('span', { style: sm }, rWhen(x.r) + (x.o ? ' · ' + rPart(x.o.ym) + ' ' + md(x.o.done_at) + ' 완료' : ''))), h('span.dd.z', null, '다음 ' + mdw(x.n.at))); })));
 }
 function vRt() {
   var ld = isLead(A.me), U = rSort(A.rdo.filter(function (o) { return !o.done_at; })), R = A.rout.slice().sort(function (a, b) { return b.on - a.on || (b.cyc === 'w') - (a.cyc === 'w') || a.day - b.day || (a.name < b.name ? -1 : 1); });
@@ -16709,7 +16758,7 @@ function rtPop() {
   var L = o ? [] : A.rdo.filter(function (y) { return y.rid === r.id; }).sort(function (a, b) { return a.ym < b.ym ? 1 : a.ym > b.ym ? -1 : nm(a.who) < nm(b.who) ? -1 : 1; });
   return [h('div.sc', { onclick: rtClose }), h('div.pop.rvp.dsp', { role: 'dialog', 'aria-modal': 'true', 'aria-label': v.name }, head,
     !o && h('p.rtp', { style: 'margin:0' }, r.on ? '다음 부여 ' + dot(rNext(r, A.today).at).slice(0, 5) + mdw(rNext(r, A.today).at) + ' · 마감 ' + mdw(rNext(r, A.today).due) : '지금은 멈춰 있어요. 다시 시작하면 다음 지정일부터 부여돼요.'),
-    h('div.box', { style: 'margin:0' }, h('b', { style: 'font-size:14px' }, '할 일'), h('p.val', { style: 'margin-top:6px;font-size:15px' }, v.brief || '적은 내용이 없어요.')),
+    h('div.box', { style: 'margin:0' }, h('b', { style: 'font-size:14px' }, '할 일'), h('p.val', { style: 'margin-top:6px;font-size:15px' }, v.brief || r && r.brief || '적은 내용이 없어요.')),
     (v.refs || []).length > 0 && h('div', null, h('span.lb', null, '참고 파일 ' + v.refs.length), v.refs.map(fileBtn)),
     o && me && !o.done_at && h('div.asg', null, h('b', null, '다 했으면 완료해 주세요'), inp('input.f', 'rtu', { type: 'url', maxlength: 2000, placeholder: '결과 링크 https:// (선택)', 'aria-label': '결과 링크' }), h('button.b1', { k: 'rty', disabled: wait, onclick: function () { act('rt_done', { url: fixUrl(D.rtu) }, '완료했어요. 다음 지정일에 다시 들어와요.', true); } }, '완료하기')),
     o && !me && !o.done_at && h('p.note', { style: 'margin:0' }, '담당자(' + nm(o.who) + ')가 완료할 수 있어요.'),
@@ -16733,7 +16782,7 @@ function rtForm(f) {
     h('label', null, h('span.lb', null, '업무 이름'), h('input.f', { k: 'zfn', value: f.name, maxlength: 120, placeholder: '예: 월말 지표정리 보고', oninput: function (e) { f.name = e.target.value; } })),
     h('div', null, h('span.lb', null, '담당자 ', h('small', { style: 'font-weight:500;color:#515154' }, '여러 명을 고르면 각자 한 건씩 받아요')), whoPick(f.who, function (L) { set({ who: L }); }, true)),
     h('div', null, h('span.lb', null, '언제 부여하고, 언제까지 끝내나요?'), h('div.rtd', null, h('div.seg', { role: 'group', 'aria-label': '주기' }, [['w', '매주'], ['m', '매월']].map(function (c) { return h('button', { type: 'button', k: 'zfc' + c[0], 'aria-pressed': f.cyc === c[0] ? 'true' : 'false', onclick: function () { if (f.cyc !== c[0]) set(c[0] === 'w' ? { cyc: 'w', day: 1, due: 5, now: false } : { cyc: 'm', day: 25, due: 31, now: false }); } }, c[1]); })), day('day', '부여일'), h('span', null, '에 부여,'), f.due < f.day && h('span', null, W ? '다음 주' : '다음 달'), day('due', '마감일'), h('span', null, '까지 완료')),
-      h('p.rtp', null, (f.id ? '다음 부여: ' : '첫 부여: ') + nx.at.slice(0, 4) + '.' + mdw(nx.at) + ' → 마감 ' + mdw(nx.due)), h('p.note', { style: 'margin:6px 0 0' }, W ? '공휴일은 반영되지 않아요.' : '마감이 주말이면 앞 금요일로 당겨져요. 공휴일은 반영되지 않아요.'),
+      h('p.rtp', null, (f.id ? '다음 부여: ' : '첫 부여: ') + nx.at.slice(0, 4) + '.' + mdw(nx.at) + ' → 마감 ' + mdw(nx.due), nx.mv && h('small', { style: 'display:block;font-size:13px' }, mdw(nx.mv) + ' ' + dayOff(nx.mv) + '이라 다음 근무일로 옮겼어요')), h('p.note', { style: 'margin:6px 0 0' }, (W ? '마감일이 공휴일이면' : '마감일이 주말이나 공휴일이면') + ' 다음 근무일로 자동으로 옮겨져요.'),
       miss && h('label.ck', { style: 'margin-top:4px' }, h('input', { type: 'checkbox', k: 'zfw', checked: f.now, onchange: function (e) { set({ now: e.target.checked }); } }), (W ? '이번 주' : '이번 달') + ' 것도 지금 바로 부여하기 (마감 ' + mdw(cur.due) + ')')),
     h('label', null, h('span.lb', null, '할 일 (선택)'), h('textarea.f', { k: 'zfb', rows: 4, maxlength: 5000, value: f.brief, placeholder: '예: 매출, 객단가, 광고비를 지난달과 비교해 정리하고 변화의 이유를 한 줄씩 적기', oninput: function (e) { f.brief = e.target.value; } })),
     h('div', null, h('span.lb', null, '보고 양식·참고 파일 (선택)'), fileRows(f, '담당자')),
@@ -16838,7 +16887,32 @@ function vPerf() {
         h('thead', null, h('tr', null, [['프로젝트·단일과제', 28], ['책임자·담당자', 12], ['시작 – 종료', 18], [f.w ? '맡은 Task' : 'Task', 9], ['마감', 11], ['평가', 13], ['기한준수', 9]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))),
         h('tbody', null, R.map(function (r) { return perfRow(r, f); }))))),
     U.length > 0 && h('section', { style: 'margin-top:26px' }, h('h2', { style: 'margin-bottom:4px;font-size:19px' }, '진행 중인 프로젝트에서 끝낸 Task ', h('span.n', null, un1)), h('p.note', { style: 'margin:0 0 10px' }, '프로젝트가 끝나면 위 목록으로 옮겨져요.'),
-      h('div.card.scroll', null, h('table.pft', null, h('thead', null, h('tr', null, [['프로젝트', 36], ['책임자', 13], ['끝낸 Task의 기간', 23], ['끝낸 Task', 13], ['마감', 15]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))), h('tbody', null, U.map(function (r) { return perfRow(r, f); }))))));
+      h('div.card.scroll', null, h('table.pft', null, h('thead', null, h('tr', null, [['프로젝트', 36], ['책임자', 13], ['끝낸 Task의 기간', 23], ['끝낸 Task', 13], ['마감', 15]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))), h('tbody', null, U.map(function (r) { return perfRow(r, f); }))))),
+    perfRt(f, bad));
+}
+/* 루틴업무 시간관리: 루틴 업무마다, 담당자마다 마감일과 완료한 날의 차이를 평균낸다. 마감이 지났는데 안 끝낸 것은 오늘까지 늦은 날수로 넣고, 아직 마감 전인 것은 뺀다.
+   점수를 매기지 않으므로 평가 구분과 유형·구분 필터는 따르지 않고 기간·팀원·이름만 따른다 */
+function rGap(o) { return o.done_at ? diff(o.done_at.slice(0, 10), o.due) : o.due < A.today ? diff(A.today, o.due) : null; }
+function avgBox(L) {
+  var n = Math.round(L.reduce(function (a, x) { return a + x; }, 0) / L.length * 10) / 10 || 0, t = n < 0 ? '마감보다 평균 ' + -n + '일 먼저 완료' : n > 0 ? '마감보다 평균 ' + n + '일 늦게 완료' : '평균적으로 마감일에 완료';
+  return h('span.kd.' + (n < 0 ? 'e' : n > 0 ? 'l' : 'z'), { title: t, 'aria-label': t }, n > 0 ? '+' + n : n < 0 ? String(n) : 'D-DAY');
+}
+function perfRt(f, bad) {
+  var q = f.q.trim().toLowerCase(), G = [], all = [];
+  if (!bad) A.rout.forEach(function (r) {
+    if (r.name.toLowerCase().indexOf(q) < 0) return; var W = {};
+    A.rdo.forEach(function (o) { var g = rGap(o); if (o.rid !== r.id || g === null || (f.w ? o.who !== f.w : !boss() && A.scope.indexOf(o.who) < 0) || !overlaps({ a: o.at, b: o.done_at.slice(0, 10) || A.today }, f.a, f.b)) return;
+      (W[o.who] = W[o.who] || { r: r, w: o.who, g: [], un: 0 }).g.push(g); if (!o.done_at) W[o.who].un++; all.push(g); });
+    Object.keys(W).forEach(function (w) { G.push(W[w]); });
+  });
+  G.sort(function (a, b) { return nm(a.w) < nm(b.w) ? -1 : nm(a.w) > nm(b.w) ? 1 : a.r.name < b.r.name ? -1 : 1; });
+  return h('section', { style: 'margin-top:30px' }, h('div.bar', { style: 'margin-bottom:4px;justify-content:flex-start' }, h('h2', { style: 'font-size:19px' }, '루틴업무 시간관리'), all.length > 0 && h('span', { style: 'display:inline-flex;align-items:baseline;gap:7px;font-size:14px;color:#515154' }, (f.w ? nm(f.w) + ' 님' : '전체') + ' 평균', avgBox(all))),
+    h('p.note', { style: 'margin:0 0 10px' }, '마감일보다 평균 며칠 먼저(-) 또는 늦게(+) 끝냈는지 보여줘요. 위에서 고른 기간과 팀원에 맞춰 바뀌어요.'),
+    h('div.card.scroll', null, !G.length ? h('div.empty', null, '이 기간에 마감된 루틴 업무가 없어요.') : h('table', null,
+      h('thead', null, h('tr', null, [['루틴 업무', 38], ['담당자', 14], ['제때 완료', 16], ['늦음', 16], ['평균 시간 준수', 16]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))),
+      h('tbody', null, G.map(function (x) { var lt = x.g.filter(function (n) { return n > 0; }).length;
+        return h('tr', null, h('th', { scope: 'row' }, h('button', { k: 'zp' + x.r.id + x.w, style: 'width:100%;min-height:44px;font-size:15px;font-weight:600', onclick: function () { rtOpen('r', x.r.id); } }, rCyc(x.r), x.r.name, h('span', { style: 'display:block;margin-top:2px;font-size:13px;font-weight:500;color:#6e6e73' }, rWhen(x.r) + (x.r.on ? '' : ' · 멈춤')))),
+          h('td', null, nm(x.w)), h('td', null, x.g.length + '번 중 ' + (x.g.length - lt) + '번'), h('td', null, lt ? h('span.fl.s5', null, lt + '번' + (x.un ? ' (미완료 ' + x.un + ')' : '')) : '-'), h('td', null, avgBox(x.g))); })))));
 }
 function perfRow(r, f) {
   var P = r.k === 'p', mine = function (t) { return !f.w || onT(t, f.w); }, T = r.ts.filter(mine), lt = T.filter(lateBy), open = !!f.o[r.id], ya = r.a.slice(0, 4), yb = r.b.slice(0, 4);
@@ -16910,7 +16984,7 @@ function vMine() {
     h('div.bar', { style: 'margin-top:18px' }, h('div.seg', null, [['sum', '한눈에 보기'], ['got', '받은 일', got]].concat(isLead(me) || gave.length || appr.length ? [['gave', '요청한 일', gave]] : []).map(function (v) { return h('button', { k: 'm' + v[0], 'aria-pressed': tab === v[0] ? 'true' : 'false', onclick: function () { S.tab = v[0]; S.flt = ''; remember(); draw(); } }, v[1] + (v[2] ? ' ' + open(v[2]) : '')); })),
       tab !== 'sum' && h('div.btns', { style: 'gap:6px' }, catFil('mc'), FL.filter(function (f) { return sent || f !== '배정 대기'; }).map(function (f) { var c = L.filter(function (o) { return hit(o, f); }).length, on = S.flt === f; return h('button.pill.sm' + (f === '지연' && c ? '.hot' : ''), { k: 'f' + f, disabled: !c && !on, 'aria-pressed': on ? 'true' : 'false', onclick: function () { S.flt = on ? '' : f; draw(); } }, f + ' ' + c); }))),
     !self && h('p.sub', { style: 'margin-top:12px' }, nm(me) + ' 님의 업무를 보고 있어요.'),
-    body.length ? body : h('div.card', { style: 'margin-top:20px' }, h('div.empty', null, none)));
+    body.length ? body : h('div.card', { style: 'margin-top:20px' }, h('div.empty', null, none)), tab === 'got' && !S.flt && !S.mc && rMine(me));
 }
 function reqForm() { go('req', { form: { files: [{ k: uid(), url: '', name: '' }], who: [], lead: '', pid: '', phase: '', appr: true } }); D.rst = A.today; focusNext = 'rn'; draw(); }
 function vReq(f) {
