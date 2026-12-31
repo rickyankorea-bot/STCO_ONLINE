@@ -1301,13 +1301,14 @@ MENU_WORK = "🗂️ 업무·프로젝트"   # 261223 신설 — 팀 워크웨�
 MENU_PNL = "💹 손익·BEP 시뮬레이터"   # 261223 신설 — 손익계산서 + BEP 예측. 매출은 매출 DB에서 바로 읽음(261223)
 MENU_MON = "📥 월 자료 등록"   # 261228 신설 — 비용 로우데이터를 엑셀로 올리면 손익·BEP 화면의 추정값 대신 쓰인다
 MENU_KPI = "📑 매출·광고비 기본 지표 보기"   # 항목89(261231) 신설 — 사업계획·매출·광고비 월별 표(엑셀로 관리하던 표)
+MENU_EXF = "🏬 외부몰 수수료·비용 현황 (틀)"   # 항목91(261231) 신설 — 외부몰 정산 엑셀을 메뉴로 옮기는 첫 단계(숫자 없이 틀만)
 # 항목80(261225): 손익·광고 새 화면 목업 4개 — 화면 확인용(계산 기능 없음). 정식 화면이 나오면 이 줄들과 render_mock을 지운다
 MENU_MK_PNL = "🧾 매장별 손익 (목업)"
 MENU_MK_EFF = "🎯 광고 효율 (목업)"
 MENU_MK_BUD = "📣 광고 예산·소진 (목업)"
 MENU_MK_UP = "📥 월 자료 등록 (목업)"
 MOCK_MENUS = {MENU_MK_PNL: "pnl", MENU_MK_EFF: "eff", MENU_MK_BUD: "bud", MENU_MK_UP: "up"}   # 메뉴 → 목업 파일의 화면 이름
-MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_KPI, MENU_MON, *MOCK_MENUS, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
+MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_KPI, MENU_EXF, MENU_MON, *MOCK_MENUS, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
          MENU_INV, MENU_TRND, MENU_RTN, MENU_SET, MENU_PRICE, MENU_ADSIM, MENU_OVX]
 
 # 항목90(261231): 매출 DB의 '연차'를 쓰는 메뉴 — 화면 위에 연차 기준(연도/회계) 버튼이 나온다.
@@ -1319,7 +1320,7 @@ AGE_MENUS = (MENU_DASH, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX,
 #   그룹별 radio 1개씩 두고, 선택은 세션 "nav_menu" 한 곳에만 보관(디스패치 로직은 기존 그대로).
 MENU_GROUPS = [
     (None,        [MENU_DASH]),
-    ("개발중",     [MENU_WORK, MENU_PNL, MENU_KPI, MENU_MON, *MOCK_MENUS]),
+    ("개발중",     [MENU_WORK, MENU_PNL, MENU_KPI, MENU_EXF, MENU_MON, *MOCK_MENUS]),
     ("Analysis",  [MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY]),
     ("노가다 금지", [MENU_INV, MENU_PRICE]),
     ("궁금한 것",  [MENU_TRND, MENU_RTN, MENU_SET, MENU_ADSIM, MENU_OVX]),
@@ -19717,6 +19718,142 @@ def render_kpi(df):
 
 
 # ==============================================================================
+# 🏬 외부몰 수수료·비용 현황 — 항목91(261231, 중태님): 엑셀 '외부몰 수수료 및 비용 현황' 표를 메뉴로 옮기는 첫 단계
+#   · 지금은 표의 틀만 보여 준다. 모든 숫자 칸은 비어 있고 DB에서 금액을 읽지 않는다.
+#   · 줄마다 자료를 어디서 가져올지 적어 둔다: erp 매출 DB / ad 광고비 양식(mon|ad) / up 추가 업로드(mon|uc 또는 새 칸) / calc ERP 계산
+#   · 회계 자료(mon|gl)는 매장 구분 없는 월 합계라 매장별 칸을 채우지 못한다. 합계를 맞춰 보는 용도로만 쓴다.
+#   · 저장소가 공개 상태라 금액·수수료율을 코드에 적지 말 것.
+# ==============================================================================
+# 엑셀과 같은 순서의 매장: (정산 유형, 매장코드, 매장명). 무신사 글로벌은 ERP 매장코드가 따로 없다
+_EXF_STORES = (
+    [("유형4", c, n) for c, n in (("SD182", "SD 무신사"), ("", "무신사 글로벌"), ("OD049", "ZL 무신사"), ("SD183", "SD 29CM"))]
+    + [("유형5", "SD165", "SD 네이버스토어"), ("유형5", "SD174", "SD N오늘배송"), ("유형2", "SD163", "SD 댄블"), ("유형2", "SD188", "SD 이지웰")]
+    + [("유형3", c, n) for c, n in (("SD184", "SD 쿠팡"), ("SD185", "SD 쿠팡(그로스)"), ("SD166", "SD 하프클럽"), ("SD145", "CG 보리보리"), ("SD180", "SD 토스쇼핑"))]
+    + [("유형3-1", "SD178", "SD G마켓")]
+    + [("유형1", c, n) for c, n in (("SD173", "SD 퀸잇"), ("SD187", "SD 패션플러스"), ("SD171", "SD 애슬러"), ("SD172", "SD 굿웨어몰"), ("SD181", "SD 코오롱몰"),
+                                  ("OD056", "ZL 코오롱몰"), ("SD175", "SD ANOTHER샵(SSF샵)"), ("OD055", "ZL ANOTHER 샵(SSF샵)"), ("SD191", "NR ANOTHER샵(SSF샵)"),
+                                  ("SD177", "SD LF몰"), ("OD054", "ZL LF몰"), ("SD190", "NR LF몰"), ("SD192", "NR 4910"), ("SD193", "SD 11번가"), ("SD186", "SD W컨셉"))]
+    + [("유형7", "SD189", "SD 롯데홈쇼핑"), ("유형8", "SD072", "SD 롯데온"), ("유형5", "OD033", "ZL 스토어팜"), ("유형4", "SD176", "CG 무신사(직입)")])
+# (묶음 제목, [(줄 이름, 자료, 설명, 모양)]) — 모양: "" 세부 / "s" 소계 / "r" 비율 / "k" 핵심
+_EXF_ROWS = [
+    ("매출", [
+        ("ERP 매출 비중", "calc", "매장 ERP 매출 ÷ 전체", "r"), ("정산기준매출 비중", "calc", "매장 정산기준매출 ÷ 전체", "r"),
+        ("1) ERP 매출", "erp", "매출 DB", "k"), ("2) 정산기준매출", "up", "유통코스트 양식의 정산매출", "k"),
+        ("정산매출 - ERP매출 차이", "calc", "2) - 1)", ""), ("차이율", "calc", "차이 ÷ 1)", "r")]),
+    ("수수료·쿠폰", [
+        ("채널 수수료", "up", "새 칸 필요: 지금 양식은 몰 쿠폰과 합친 판매수수료 한 칸", ""), ("몰 쿠폰", "up", "새 칸 필요: 판매수수료에서 나누기", ""),
+        ("3) 기본매출수수료 합계", "calc", "채널 수수료 + 몰 쿠폰", "s"), ("기본 수수료율", "calc", "3) ÷ 2)", "r"),
+        ("A) 쿠폰 (자사부담)", "up", "유통코스트 양식의 자사부담쿠폰", ""), ("자사부담 쿠폰율", "calc", "A) ÷ 2)", "r"),
+        ("B) 쿠폰 (몰부담)", "up", "몰 쿠폰과 같음. 댄블과 이지웰만 따로 입력(새 칸 필요)", ""), ("몰부담 쿠폰율", "calc", "B) ÷ 2)", "r"),
+        ("4) 총 수수료", "calc", "3) + A)", "k"), ("총 수수료율", "calc", "4) ÷ 2)", "r"),
+        ("매출이익 (상품원가·수수료 차감)", "calc", "2) - 상품원가 - 4). 상품원가 기준은 정해야 함", "s"), ("매출이익률", "calc", "매출이익 ÷ 2)", "r")]),
+    ("잡이익", [
+        ("배송비 매출 (고객 부담)", "up", "유통코스트 양식의 고객배송비", ""), ("기타 매출", "up", "유통코스트 양식의 기타매출", ""),
+        ("잡이익 매출 합계", "calc", "배송비 매출 + 기타 매출", "s"), ("잡이익 매출 비중", "calc", "합계 ÷ 2)", "r"),
+        ("기타 비용1 (서비스이용료·페널티)", "up", "유통코스트 양식의 기타정산비용", ""), ("기타 비용2 (물류비용)", "up", "유통코스트 양식의 몰물류비", ""),
+        ("잡이익 비용 합계", "calc", "기타 비용1 + 기타 비용2", "s"), ("잡이익 비용 비중", "calc", "합계 ÷ 2)", "r"),
+        ("5) 잡이익 합계", "calc", "잡이익 매출 - 잡이익 비용", "k")]),
+    ("정산", [("6) 정산액 (받을 돈)", "calc", "2) - 4) + 5) - 상계 광고비", "k")]),
+    ("광고비", [
+        ("광고수수료 (정산금에서 상계)", "ad", "광고비 양식. 상계인지 구분하는 칸 필요", ""), ("광고비 (세금계산서 별도)", "ad", "광고비 양식. 상계인지 구분하는 칸 필요", ""),
+        ("외부 광고비 (바이럴·체험단)", "ad", "광고비 양식의 매체로 구분", ""), ("7) 광고비 합계", "calc", "위 세 줄의 합계", "k"), ("광고비 비중", "calc", "7) ÷ 2)", "r")]),
+    ("유통비용", [("8) 유통비용", "calc", "4) + 잡이익 비용 + 7)", "k"), ("유통비용률", "calc", "8) ÷ 2)", "r")]),
+    ("배송비", [
+        ("배송비 (부담 주체 구분 없음)", "up", "유통코스트 양식의 배송비", ""), ("배송비 비중", "calc", "배송비 ÷ 2)", "r"),
+        ("고객 부담 배송비", "calc", "잡이익의 배송비 매출과 같음", ""), ("당사 부담 배송비", "calc", "배송비 - 고객 부담", "k"),
+        ("당사 부담 배송비 비중", "calc", "당사 부담 ÷ 2)", "r")]),
+    ("최종", [
+        ("9) 총 유통비용", "calc", "8) + 당사 부담 배송비", "k"), ("총 유통비용률", "calc", "9) ÷ 2)", "r"),
+        ("원가 차감 전 이익", "calc", "2) - 9). 엑셀에는 없던 줄", "k"), ("원가 차감 전 이익률", "calc", "이익 ÷ 2)", "r")]),
+]
+_EXF_SRC = {"erp": "자동", "ad": "광고비 양식", "up": "추가 업로드", "calc": "계산"}
+_EXF_CSS = """<style>
+*{box-sizing:border-box}body{margin:0;background:transparent;color:#1d1d1f;font-family:Pretendard,'Noto Sans KR','Malgun Gothic',sans-serif;font-size:14px}
+.bar{display:flex;gap:14px;align-items:center;padding:0 0 8px;flex-wrap:wrap;font-size:13px;color:#48484a}
+.bar button{font:inherit;padding:6px 12px;border:1px solid #d2d2d7;border-radius:8px;background:#fff;color:#1d1d1f;cursor:pointer}
+.bar button:hover{background:#eef4fb}.bar button[aria-pressed=true]{background:#0066cc;border-color:#0066cc;color:#fff}button:focus-visible{outline:2px solid #0066cc;outline-offset:1px}
+.u{margin-left:auto;color:#6e6e73}.w{height:calc(100vh - 44px);overflow:auto;border:1px solid #d9d9de;border-radius:10px;background:#fff}
+table{border-collapse:separate;border-spacing:0;table-layout:fixed}
+th,td{height:31px;padding:4px 8px;border-bottom:1px solid #eeeef1;font-weight:400;text-align:right;color:#a1a1a6}
+thead th{position:sticky;z-index:3;background:#f4f4f6;color:#1d1d1f;font-weight:600;text-align:center;line-height:1.25;word-break:keep-all;border-right:1px solid #e3e3e8}
+thead tr.g th{top:0;height:30px;background:#e4e8ee}thead tr.g span{position:sticky;left:452px;right:12px}thead tr.n th{top:30px;height:54px;border-bottom:1px solid #c9c9cf}thead small{display:block;font-weight:400;font-size:12px;color:#6e6e73}
+.f1,.f2,.f3{position:sticky;z-index:2;background:#fff}.f1{left:0;text-align:left;color:#1d1d1f}.f2{left:236px;text-align:center}.f3{left:336px;border-right:2px solid #8e8e93}
+thead .f1,thead .f2,thead .f3{z-index:5}thead .f1,thead .f2,thead .f3{top:0!important;background:#ebebef!important}thead .f3{border-right:2px solid #8e8e93}
+tr.h td{background:#1f3a5f}tr.h .f1{background:#1f3a5f;color:#fff;font-weight:700}
+tr.s .f1{font-weight:600}tr.s td,tr.s .f1{background:#f7f7f9}tr.k .f1{font-weight:700}tr.k td,tr.k .f1{background:#fffbe9}tr.r .f1{padding-left:20px;color:#48484a}
+.t{display:inline-block;font-size:12px;padding:2px 7px;border-radius:6px;white-space:nowrap;color:#48484a;background:#ececf0}
+.t.erp{background:#dff3e4;color:#14612f}.t.ad{background:#dfeafb;color:#0b4a94}.t.up{background:#ffe3cc;color:#8a3d00}
+body.key tr.d{display:none}
+</style>"""
+
+
+def _exf_html(heads):
+    """틀만 있는 표. heads = [(위 제목, 아래 제목, 작은 글씨)…] (합계 칸 제외)."""
+    import html as H
+    groups = []
+    for g, _, _ in heads:
+        if groups and groups[-1][0] == g:
+            groups[-1][1] += 1
+        else:
+            groups.append([g, 1])
+    out = [_EXF_CSS, '<div class="bar"><button id="key" aria-pressed="false">핵심 줄만 보기</button>',
+           "".join(f'<span><span class="t {k}">{_EXF_SRC[k]}</span> {d}</span>' for k, d in
+                   (("erp", "ERP 매출에서"), ("ad", "매장별 광고비 올리면"), ("up", "정산 자료를 따로 올려야"), ("calc", "ERP가 계산"))),
+           f'<span class="u">금액: 백만원 / 부가세 포함</span></div><div class="w"><table style="width:{440 + 104 * len(heads)}px">',
+           f'<colgroup><col style="width:236px"><col style="width:100px"><col style="width:104px">{"<col style=width:104px>" * len(heads)}</colgroup><thead><tr class="g">',
+           '<th class="f1" rowspan="2">지표</th><th class="f2" rowspan="2">자료</th><th class="f3" rowspan="2">합계</th>',
+           "".join(f'<th colspan="{n}"><span>{H.escape(g)}</span></th>' for g, n in groups), '</tr><tr class="n">',
+           "".join(f"<th>{H.escape(n)}<small>{H.escape(s)}</small></th>" for _, n, s in heads), "</tr></thead><tbody>"]
+    blank = "<td>–</td>" * len(heads)
+    for title, rows in _EXF_ROWS:
+        out.append(f'<tr class="h"><th class="f1" scope="rowgroup">{title}</th><td colspan="{len(heads) + 2}"></td></tr>')
+        key = False
+        for name, src, tip, kind in rows:
+            key = kind == "k" or kind == "r" and key   # 핵심 줄 바로 아래의 비율 줄도 핵심에 넣는다
+            out.append(f'<tr class="{kind}{"" if key else " d"}" title="{H.escape(tip)}"><th class="f1" scope="row">{H.escape(name)}</th>'
+                       f'<td class="f2"><span class="t {src}">{_EXF_SRC[src]}</span></td><td class="f3">–</td>{blank}</tr>')
+    out.append("""</tbody></table></div><script>
+const b=document.getElementById('key');b.onclick=()=>{const on=document.body.classList.toggle('key');b.setAttribute('aria-pressed',on);b.textContent=on?'전체 줄 보기':'핵심 줄만 보기'};
+</script>""")
+    return "".join(out)
+
+
+def _exf_cols(merges):
+    """매장 합치기를 적용한 매장 목록. 합친 매장은 첫 매장 자리에 한 번만 나온다."""
+    out, used = [], set()
+    groups = _store_merge_groups(*merges)
+    for typ, code, name in _EXF_STORES:
+        hit = next(((c, n) for codes, c, n in groups if code and code in codes), None)
+        if hit:
+            if hit[0] in used:
+                continue
+            used.add(hit[0])
+            code, name = hit
+        out.append((typ, name, "" if code == name else code or "매장코드 없음"))
+    return out
+
+
+def render_ext_fee():
+    """🏬 외부몰 수수료·비용 현황 (틀)."""
+    st.subheader(MENU_EXF)
+    st.markdown("<div style='padding:10px 0 4px;color:#48484a'>표의 틀만 먼저 보는 화면이에요. 숫자는 아직 연결하지 않아 모두 비어 있어요.</div>", unsafe_allow_html=True)
+    c1, c2, c3 = st.columns([1.6, 1, 2], vertical_alignment="bottom")
+    view = c1.radio("보기", ["매장별 보기", "월별 보기"], horizontal=True, key="exf_view")
+    year = c2.selectbox("연도", range(max(2026, now_kst().year), 2025, -1), format_func=lambda y: f"{y}년", key="exf_year")
+    merges = _store_merge_checkboxes(st.columns(3), "exf", "매장 칸과 매장 선택")
+    cols = _exf_cols(merges)
+    if view == "매장별 보기":
+        c3.selectbox("기간", ["누계"] + [f"{m}월" for m in range(1, 13)], key="exf_month")
+        heads = cols
+    else:
+        c3.selectbox("매장", ["전체 합계"] + [n for _, n, _ in cols], key="exf_store")
+        heads = [(f"{year}년", f"{m}월", "") for m in range(1, 13)]
+    _store_merge_note(*merges)
+    components.html(_exf_html(heads), height=820)
+    st.caption("줄에 마우스를 올리면 가져올 자료나 계산식이 나와요. 회계 자료는 매장 구분이 없는 월 합계라서, 매장별 합계가 맞는지 확인하는 데 써요.")
+
+
+# ==============================================================================
 # 🧪 손익·광고 목업 — 항목80(261225, 중태님): '개발중' 폴더에서 새 화면 4개를 미리 보기
 #   · 저장소가 공개 상태라 목업의 매출·광고비 숫자를 코드에 적지 않는다. 팀장이 올린 목업 파일(JSON)을
 #     손익 메뉴와 같은 pnl_snapshot 테이블("mock" 줄)에 저장하고 거기서만 읽는다.
@@ -20005,6 +20142,9 @@ def main():
         return
     if menu == MENU_MON:    # 261228: 비용 월 자료 올리기(매출 DB와 무관)
         render_mon_upload()
+        return
+    if menu == MENU_EXF:    # 항목91(261231): 외부몰 수수료·비용 표의 틀(매출 DB와 무관)
+        render_ext_fee()
         return
     if menu in MOCK_MENUS:  # 항목80(261225): 손익·광고 목업(매출 DB와 무관)
         render_mock(menu)
