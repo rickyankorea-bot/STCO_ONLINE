@@ -19401,27 +19401,28 @@ def _kpi_cell(v, t, unit):
 
 
 _KPI_CSS = """<style>
-*{box-sizing:border-box}body{margin:0;background:transparent;color:#1d1d1f;font-family:Pretendard,'Noto Sans KR','Malgun Gothic',sans-serif;font-size:12.5px;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body{margin:0;background:transparent;color:#1d1d1f;font-family:Pretendard,'Noto Sans KR','Malgun Gothic',sans-serif;font-size:15px;font-variant-numeric:tabular-nums}
 .bar{display:flex;gap:8px;align-items:center;padding:0 0 8px;flex-wrap:wrap}.bar button{font:inherit;padding:6px 12px;border:1px solid #d2d2d7;border-radius:8px;background:#fff;cursor:pointer}
-.bar button:hover,tr.tg th:hover{background:#eef4fb}.bar .u{margin-left:auto;color:#6e6e73;font-size:12px}
+.bar button:hover,tr.tg th:hover{background:#eef4fb}.bar .u{margin-left:auto;color:#6e6e73;font-size:13px}
 button:focus-visible{outline:2px solid #0066cc;outline-offset:1px}
 .w{height:calc(100vh - 44px);overflow:auto;border:1px solid #d9d9de;border-radius:10px;background:#fff}
-table{border-collapse:separate;border-spacing:0;width:100%;min-width:1120px}
-th,td{padding:5px 6px;border-bottom:1px solid #eeeef1;text-align:right;white-space:nowrap;font-weight:400}
+table{border-collapse:separate;border-spacing:0;width:100%;min-width:1210px;table-layout:fixed}col.k{width:160px}
+th,td{padding:6px 6px;border-bottom:1px solid #eeeef1;text-align:right;white-space:nowrap;font-weight:400}
 thead th{position:sticky;top:0;z-index:3;background:#f4f4f6;font-weight:600;border-bottom:1px solid #c9c9cf}
-tbody th{position:sticky;left:0;z-index:2;background:#fff;text-align:left;min-width:170px;border-right:1px solid #e3e3e8}
+tbody th{position:sticky;left:0;z-index:2;background:#fff;text-align:left;white-space:normal;word-break:keep-all;line-height:1.3;border-right:1px solid #e3e3e8}
+tbody tr.head th{white-space:nowrap;overflow:visible;border-right:0}thead small{font-size:12px;font-weight:500}
 thead th:first-child{left:0;z-index:4;text-align:left}
 .c1{background:#fafafc;font-weight:600}.c2{background:#fafafc;font-weight:600;border-right:2px solid #8e8e93}thead .c1,thead .c2{background:#ebebef}
-tr.head th,tr.head td{background:#1f3a5f;color:#fff;font-weight:700;border-bottom:0;padding:7px 9px;font-size:14px}
-tr.head td{border-right:0}tr.head.all th,tr.head.all td{background:#111}tr.head.sub th,tr.head.sub td{background:#dfe8f3;color:#1d1d1f;font-size:13px}
+tr.head th,tr.head td{background:#1f3a5f;color:#fff;font-weight:700;border-bottom:0;padding:8px 6px;font-size:16px}
+tr.head td{border-right:0}tr.head.all th,tr.head.all td{background:#111}tr.head.sub th,tr.head.sub td{background:#dfe8f3;color:#1d1d1f;font-size:15px}
 tr.plan th,tr.sale th,tr.ad th{font-weight:700}tr.plan td{color:#48484a}tr.sale td{font-weight:700}tr.ad td{font-weight:700;color:#0b57a4}
 tr.sale th,tr.sale td{background:#fffbe9}tr.ad th,tr.ad td{background:#eff6fe}
-tr.ach th,tr.adr th,tr.sg th,tr.ag th{padding-left:22px;color:#48484a}
-tr.md th,tr.md2 th,tr.gap th{padding-left:30px;color:#48484a}tr.md th,tr.md td,tr.md2 th,tr.md2 td{background:#e4e4e8}
+tr.ach th,tr.adr th,tr.sg th,tr.ag th{padding-left:16px;color:#48484a}
+tr.md th,tr.md2 th,tr.gap th{padding-left:20px;color:#48484a}tr.md th,tr.md td,tr.md2 th,tr.md2 td{background:#e4e4e8}
 .bar button:disabled{color:#a1a1a6;cursor:default}#md[data-on="1"],#st[data-on="1"]{background:#0066cc;color:#fff;border-color:#0066cc}tr.gap th,tr.gap td{color:#b3261e;font-weight:600;background:#fff5f4}
 tr.p1 th,tr.p2 th,tr.p3 th,tr.p1 td,tr.p2 td,tr.p3 td{color:#6e6e73;background:#fafafa}tr.p1 th,tr.p1 td{border-top:1px solid #d9d9de}
 .up{color:#1f8a4c}.dn{color:#c62828}.bud{font-style:italic;color:#8a6d00!important}.x{display:none}
-button.t{font:inherit;font-size:12px;border:0;background:none;color:#0066cc;cursor:pointer;padding:0 0 0 8px}tr.head button.t{color:#fff;text-decoration:underline}
+button.t{font:inherit;font-size:13px;border:0;background:none;color:#0066cc;cursor:pointer;padding:0 0 0 8px}tr.head button.t{color:#fff;text-decoration:underline}
 </style>"""
 
 
@@ -19430,7 +19431,7 @@ def _kpi_html(rows, live, unit, ads, cum):
     kids = {r["par"] for r in rows if r["par"]}
     heads = ["연간", f"누계<br><small>1~{cum}월</small>" if cum else "누계"] + [f"{m}월" + ("<br><small>진행 중</small>" if m == live else "") for m in range(1, 13)]
     out = [_KPI_CSS, '<div class="bar"><button id="md" aria-expanded="false">채널별 광고비 보기</button><button id="st" aria-expanded="false">외부 매장별 실적 보기</button>',
-           f'<span class="u">금액: {unit} / 부가세 포함</span></div><div class="w"><table><thead><tr><th>지표</th>',
+           f'<span class="u">금액: {unit} / 부가세 포함</span></div><div class="w"><table><colgroup><col class="k"></colgroup><thead><tr><th>지표</th>',
            "".join(f'<th class="{"c1" if i == 0 else "c2" if i == 1 else ""}">{h}</th>' for i, h in enumerate(heads)), "</tr></thead><tbody>"]
     for r in rows:
         par, name = r["par"], H.escape(r["n"])
