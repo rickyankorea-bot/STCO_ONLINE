@@ -1319,8 +1319,8 @@ AGE_MENUS = (MENU_DASH, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX,
 #   대시보드는 최상단 단독 → 📁 Analysis / 📁 노가다 금지 / 📁 궁금한 것
 #   그룹별 radio 1개씩 두고, 선택은 세션 "nav_menu" 한 곳에만 보관(디스패치 로직은 기존 그대로).
 MENU_GROUPS = [
-    (None,        [MENU_DASH]),
-    ("개발중",     [MENU_WORK, MENU_PNL, MENU_KPI, MENU_EXF, MENU_MON, *MOCK_MENUS]),
+    (None,        [MENU_WORK, MENU_DASH]),   # 항목92(261231): 업무·프로젝트를 맨 위로. 첫 화면은 그대로 종합 대시보드
+    ("사업분석",   [MENU_PNL, MENU_KPI, MENU_EXF, MENU_MON, *MOCK_MENUS]),
     ("Analysis",  [MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY]),
     ("노가다 금지", [MENU_INV, MENU_PRICE]),
     ("궁금한 것",  [MENU_TRND, MENU_RTN, MENU_SET, MENU_ADSIM, MENU_OVX]),
@@ -19854,7 +19854,7 @@ def render_ext_fee():
 
 
 # ==============================================================================
-# 🧪 손익·광고 목업 — 항목80(261225, 중태님): '개발중' 폴더에서 새 화면 4개를 미리 보기
+# 🧪 손익·광고 목업 — 항목80(261225, 중태님): '사업분석' 폴더(옛 이름 '개발중')에서 새 화면 4개를 미리 보기
 #   · 저장소가 공개 상태라 목업의 매출·광고비 숫자를 코드에 적지 않는다. 팀장이 올린 목업 파일(JSON)을
 #     손익 메뉴와 같은 pnl_snapshot 테이블("mock" 줄)에 저장하고 거기서만 읽는다.
 #   · 목업을 고칠 때는 파일만 다시 올리면 된다(app.py 수정 불필요).
