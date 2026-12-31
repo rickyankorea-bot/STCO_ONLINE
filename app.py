@@ -15973,6 +15973,7 @@ h2.big{font-size:30px;font-weight:800;line-height:1.25;letter-spacing:-0.03em}@m
 .ph0{background:#fafafc}
 .hg{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:28px 20px;margin-top:28px;align-items:start}@media(max-width:860px){.hg{grid-template-columns:minmax(0,1fr)}}
 .kd{font-size:17px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;color:#515154}.kd.e{color:#0058d0}.kd.l{color:#c4251a}.kd.z{font-size:14px;font-weight:600}
+.pfw{margin:30px 0 0;font-size:28px;font-weight:800;letter-spacing:-0.03em;line-height:1.3}h2.pfs{font-size:19px}.ltr{margin-right:7px;color:#0066cc;font-weight:800}@media(max-width:560px){.pfw{font-size:24px}}
 .rtg{display:flex;flex-wrap:wrap;gap:4px}.rtd{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;font-size:15px}.rtd .f{width:auto;min-width:96px}.rtp{margin:10px 0 0;padding:11px 14px;border-radius:10px;background:#eef6ff;color:#0b3f73;font-size:15px;line-height:1.5}
 .nav{flex-wrap:wrap;gap:0 18px}.nav button{white-space:nowrap}
 button.tx[data-k="back"]{font-size:18px;font-weight:700;color:#1d1d1f;padding:8px 12px 8px 0;margin-bottom:6px;min-height:44px}
@@ -16881,16 +16882,41 @@ function vPerf() {
         sel('c', '유형', [opt('', '유형 전체')].concat(A.cats.map(function (c) { return opt(c, c); }), [opt('-', '유형 없음')])),
         h('input.fq', { k: 'pfq', type: 'search', value: f.q, maxlength: 60, placeholder: '이름 찾기', 'aria-label': '이름 찾기', oninput: function (e) { f.q = e.target.value; draw(); } }))),
       h('p.note', { style: 'margin:0' }, '기간에 하루라도 걸쳐 있으면 모두 나와요. 해를 넘긴 일은 두 해에 모두 나와요.')),
-    h('section', { style: 'margin-top:22px' }, h('h2', { style: 'margin-bottom:10px;font-size:19px' }, (f.w ? nm(f.w) : allName) + ' · ' + title + ' ', h('span.n', { role: 'status' }, '종료된 프로젝트 ' + np + '개 · 단일과제 ' + (R.length - np) + '개')),
+    h('p.pfw', null, (f.w ? nm(f.w) : allName) + ' · ' + title),
+    h('section', { style: 'margin-top:16px' }, h('h2.pfs', { style: 'margin-bottom:10px' }, h('span.ltr', null, 'A.'), '종료된 프로젝트 ', h('span.n', { role: 'status' }, np + '개 · 단일과제 ' + (R.length - np) + '개')),
       h('div.seg.evt', { role: 'group', 'aria-label': '평가 구분' }, [['all', '전체']].concat(EV).map(function (x) { return h('button', { k: 'pe' + x[0], 'aria-pressed': f.e === x[0] ? 'true' : 'false', onclick: function () { f.e = x[0]; draw(); } }, x[1] + ' ' + (x[0] === 'all' ? R0.length : R0.filter(function (r) { return evOf(r) === x[0]; }).length)); })),
       h('div.card.scroll', null, !R.length ? h('div.empty', null, bad ? '끝나는 날짜가 시작하는 날짜보다 빨라요. 날짜를 다시 골라주세요.' : '이 조건에 맞는 종료된 일이 없어요.') : h('table.pft', null,
         h('thead', null, h('tr', null, [['프로젝트·단일과제', 28], ['책임자·담당자', 12], ['시작 – 종료', 18], [f.w ? '맡은 Task' : 'Task', 9], ['마감', 11], ['평가', 13], ['기한준수', 9]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))),
         h('tbody', null, R.map(function (r) { return perfRow(r, f); }))))),
-    U.length > 0 && h('section', { style: 'margin-top:26px' }, h('h2', { style: 'margin-bottom:4px;font-size:19px' }, '진행 중인 프로젝트에서 끝낸 Task ', h('span.n', null, un1)), h('p.note', { style: 'margin:0 0 10px' }, '프로젝트가 끝나면 위 목록으로 옮겨져요.'),
-      h('div.card.scroll', null, h('table.pft', null, h('thead', null, h('tr', null, [['프로젝트', 36], ['책임자', 13], ['끝낸 Task의 기간', 23], ['끝낸 Task', 13], ['마감', 15]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))), h('tbody', null, U.map(function (r) { return perfRow(r, f); }))))),
-    perfRt(f, bad));
+    h('section', { style: 'margin-top:36px' }, h('h2.pfs', { style: 'margin-bottom:4px' }, h('span.ltr', null, 'B.'), '진행 중인 프로젝트에서 끝낸 Task ', h('span.n', null, un1 + '개')), h('p.note', { style: 'margin:0 0 10px' }, '프로젝트가 끝나면 A로 옮겨져요.'),
+      h('div.card.scroll', null, !U.length ? h('div.empty', null, '이 조건에 맞는 끝낸 Task가 없어요.') : h('table.pft', null, h('thead', null, h('tr', null, [['프로젝트', 36], ['책임자', 13], ['끝낸 Task의 기간', 23], ['끝낸 Task', 13], ['마감', 15]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))), h('tbody', null, U.map(function (r) { return perfRow(r, f); }))))),
+    perfSolo(f, bad), perfRt(f, bad));
 }
-/* 루틴업무 시간관리: 루틴 업무마다, 담당자마다 마감일과 완료한 날의 차이를 평균낸다. 마감이 지났는데 안 끝낸 것은 오늘까지 늦은 날수로 넣고, 아직 마감 전인 것은 뺀다.
+/* 평가 대상이 아닌 단일과제의 기한관리: 하나하나는 한 번뿐인 일이라 담당자별로 평균을 내고, 펼치면 과제별 기한준수가 나온다.
+   끝낸 날 = 담당자가 결과 확인을 요청한 날(기한준수와 같은 기준). 마감이 지났는데 안 끝낸 것은 오늘까지 늦은 날수로 넣고, 마감 전이거나 마감일이 없는 것은 뺀다 */
+function nGap(t) { if (t.asap || !t.due) return null; var e = workEnd(t).slice(0, 10) || (t.status === '완료' ? endOf(t) : ''); return e ? diff(e, t.due) : t.due < A.today ? diff(A.today, t.due) : null; }
+function perfSolo(f, bad) {
+  var q = f.q.trim().toLowerCase(), W = {}, all = [];
+  if (!bad) A.solo.forEach(function (t) {
+    var g = nGap(t); if (t.evk !== 'N' || g === null || !ceq(f.c, t.cat) || t.name.toLowerCase().indexOf(q) < 0) return;
+    var e = workEnd(t).slice(0, 10) || (t.status === '완료' ? endOf(t) : ''), b = e || A.today, a = t.start && t.start < b ? t.start : b; if (!overlaps({ a: a, b: b }, f.a, f.b)) return;
+    var L = whoL(t).filter(function (w) { return f.w ? w === f.w : boss() || A.scope.indexOf(w) >= 0; }); if (L.length) all.push(g);
+    L.forEach(function (w) { (W[w] = W[w] || []).push({ t: t, g: g, e: e }); });
+  });
+  var G = Object.keys(W).sort(function (a, b) { return nm(a) < nm(b) ? -1 : 1; });
+  return h('section', { style: 'margin-top:36px' }, h('div.bar', { style: 'margin-bottom:4px;justify-content:flex-start' }, h('h2.pfs', null, h('span.ltr', null, 'C.'), '평가 제외 단일과제 기한관리'), all.length > 0 && h('span', { style: 'display:inline-flex;align-items:baseline;gap:7px;font-size:14px;color:#515154' }, (f.w ? nm(f.w) + ' 님' : '전체') + ' 평균', avgBox(all))),
+    h('p.note', { style: 'margin:0 0 10px' }, "'평가 대상 아님'으로 만든 단일과제예요. 평가하지 않고 마감을 얼마나 지켰는지만 보여줘요."),
+    h('div.card.scroll', null, !G.length ? h('div.empty', null, '이 기간에 마감된 평가 제외 단일과제가 없어요.') : h('table', null,
+      h('thead', null, h('tr', null, [['담당자', 38], ['맡은 과제', 14], ['제때 완료', 16], ['늦음', 16], ['평균 기한준수', 16]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))),
+      h('tbody', null, G.map(function (w) {
+        var L = W[w].sort(function (a, b) { return a.t.due < b.t.due ? 1 : -1; }), lt = L.filter(function (x) { return x.g > 0; }).length, un = L.filter(function (x) { return !x.e; }).length, open = !!f.o['n:' + w];
+        var row = h('tr', null, h('th', { scope: 'row' }, h('button.pfn', { k: 'pn' + w, style: 'align-items:center', 'aria-expanded': open ? 'true' : 'false', onclick: function () { f.o['n:' + w] = !open; draw(); } }, h('span.ar0', { 'aria-hidden': 'true' }, open ? '▾' : '▸'), h('b', null, nm(w)))),
+          h('td', null, L.length + '개'), h('td', null, (L.length - lt) + '개'), h('td', null, lt ? h('span.fl.s5', null, lt + '개' + (un ? ' (미완료 ' + un + ')' : '')) : '-'), h('td', null, avgBox(L.map(function (x) { return x.g; }))));
+        return !open ? row : [row, h('tr.pfo', null, h('td', { colspan: 5 }, L.map(function (x) {
+          return h('button.pft1', { k: 'pt' + w + x.t.id, style: 'width:100%;min-height:44px;text-align:left', onclick: function () { openTask(x.t.id, 'pt' + w + x.t.id); } }, h('span', { style: 'flex:1 1 200px;min-width:0' }, h('b', null, x.t.name), h('small', null, (x.t.cat || '유형 없음') + (x.t.slip ? ' · ' + slipN(x.t) : ''))), h('span', { style: 'width:120px' }, '마감 ' + dot(x.t.due)), h('span', { style: 'width:150px' }, x.e ? dot(x.e) + (x.t.status === '완료' ? ' 완료' : ' 확인 요청') : '아직 안 끝남'), h('span', { style: 'width:70px' }, avgBox([x.g]))); })))];
+      })))));
+}
+/* 루틴업무 기한관리: 루틴 업무마다, 담당자마다 마감일과 완료한 날의 차이를 평균낸다. 마감이 지났는데 안 끝낸 것은 오늘까지 늦은 날수로 넣고, 아직 마감 전인 것은 뺀다.
    점수를 매기지 않으므로 평가 구분과 유형·구분 필터는 따르지 않고 기간·팀원·이름만 따른다 */
 function rGap(o) { return o.done_at ? diff(o.done_at.slice(0, 10), o.due) : o.due < A.today ? diff(A.today, o.due) : null; }
 function avgBox(L) {
@@ -16906,10 +16932,10 @@ function perfRt(f, bad) {
     Object.keys(W).forEach(function (w) { G.push(W[w]); });
   });
   G.sort(function (a, b) { return nm(a.w) < nm(b.w) ? -1 : nm(a.w) > nm(b.w) ? 1 : a.r.name < b.r.name ? -1 : 1; });
-  return h('section', { style: 'margin-top:30px' }, h('div.bar', { style: 'margin-bottom:4px;justify-content:flex-start' }, h('h2', { style: 'font-size:19px' }, '루틴업무 시간관리'), all.length > 0 && h('span', { style: 'display:inline-flex;align-items:baseline;gap:7px;font-size:14px;color:#515154' }, (f.w ? nm(f.w) + ' 님' : '전체') + ' 평균', avgBox(all))),
+  return h('section', { style: 'margin-top:36px' }, h('div.bar', { style: 'margin-bottom:4px;justify-content:flex-start' }, h('h2.pfs', null, h('span.ltr', null, 'D.'), '루틴업무 기한관리'), all.length > 0 && h('span', { style: 'display:inline-flex;align-items:baseline;gap:7px;font-size:14px;color:#515154' }, (f.w ? nm(f.w) + ' 님' : '전체') + ' 평균', avgBox(all))),
     h('p.note', { style: 'margin:0 0 10px' }, '마감일보다 평균 며칠 먼저(-) 또는 늦게(+) 끝냈는지 보여줘요. 위에서 고른 기간과 팀원에 맞춰 바뀌어요.'),
     h('div.card.scroll', null, !G.length ? h('div.empty', null, '이 기간에 마감된 루틴 업무가 없어요.') : h('table', null,
-      h('thead', null, h('tr', null, [['루틴 업무', 38], ['담당자', 14], ['제때 완료', 16], ['늦음', 16], ['평균 시간 준수', 16]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))),
+      h('thead', null, h('tr', null, [['루틴 업무', 38], ['담당자', 14], ['제때 완료', 16], ['늦음', 16], ['평균 기한준수', 16]].map(function (c) { return h('th', { scope: 'col', style: 'width:' + c[1] + '%' }, c[0]); }))),
       h('tbody', null, G.map(function (x) { var lt = x.g.filter(function (n) { return n > 0; }).length;
         return h('tr', null, h('th', { scope: 'row' }, h('button', { k: 'zp' + x.r.id + x.w, style: 'width:100%;min-height:44px;font-size:15px;font-weight:600', onclick: function () { rtOpen('r', x.r.id); } }, rCyc(x.r), x.r.name, h('span', { style: 'display:block;margin-top:2px;font-size:13px;font-weight:500;color:#6e6e73' }, rWhen(x.r) + (x.r.on ? '' : ' · 멈춤')))),
           h('td', null, nm(x.w)), h('td', null, x.g.length + '번 중 ' + (x.g.length - lt) + '번'), h('td', null, lt ? h('span.fl.s5', null, lt + '번' + (x.un ? ' (미완료 ' + x.un + ')' : '')) : '-'), h('td', null, avgBox(x.g))); })))));
@@ -16920,7 +16946,7 @@ function perfRow(r, f) {
   var row = h('tr', null, h('th', { scope: 'row' }, h('button.pfn', { k: 'pr' + r.id, 'aria-expanded': P ? open ? 'true' : 'false' : null, onclick: function () { if (P) { f.o[r.id] = !open; draw(); } else openTask(r.id, 'pr' + r.id); } }, h('span.ar0', { 'aria-hidden': 'true' }, P ? open ? '▾' : '▸' : ''), h('span', { style: 'flex:1;min-width:0' }, h('b', null, r.name), h('small', null, h('span.pk' + (r.run ? '.r' : P ? '' : '.t'), null, r.run ? '진행 중' : P ? '프로젝트' : '단일과제'), r.cat || '유형 없음', r.cut && ' · 완료 전 보관')))),
     h('td', null, P ? nm(r.p.po) : whoL(r.ts[0]).map(nm).join(', '), role && h('small.pfr', null, nm(f.w) + ' ' + role)),
     h('td', null, dot(r.a) + ' – ' + dot(r.b), ya !== yb && h('small.pfy', null, ya + '–' + yb + ' 걸침')),
-    h('td', null, r.run ? r.ts.length + '개' : P ? f.w ? T.length + '개 / 전체 ' + r.ts.length + '개' : r.ts.length + '개' : '-'),
+    h('td', null, r.run ? r.ts.length + '개' : P ? f.w ? [T.length + '개', h('small', { style: 'display:block;margin-top:2px;font-size:12px;color:#6e6e73' }, '전체 ' + r.ts.length + '개')] : r.ts.length + '개' : '-'),
     h('td', null, !T.length || r.cut && !T.some(function (t) { return t.status === '완료'; }) ? '-' : lt.length ? h('span.fl.s5', null, P ? '늦은 Task ' + lt.length : lateBy(lt[0]) + '일 늦음') : h('span.fl.s4', null, '제때 완료')), !r.run && h('td', null, evBox(r)), !r.run && h('td', null, keepBox(r)));
   return !P || !open ? row : [row, h('tr.pfo', null, h('td', { colspan: r.run ? 5 : 7 }, goalCard(r.p),
     h('div', { style: 'margin-top:12px' }, h('span.lb', null, (f.w ? nm(f.w) + ' 님이 ' + (r.run ? '끝낸' : '맡은') + ' Task ' : r.run ? '끝낸 Task ' : 'Task ') + T.length), !T.length && h('p.sub', null, '직접 맡은 Task는 없고 ' + role + '로 참여했어요.'),
@@ -17003,7 +17029,7 @@ function vReq(f) {
       h('label', null, h('span.lb', null, '무슨 일인가요?'), inp('input.f', 'rn', { maxlength: 120, placeholder: '예: 상세페이지 이탈 원인 조사와 개선안 정리' })),
       h('div', { role: 'group', 'aria-label': '유형' }, h('span.lb', null, '어떤 유형인가요?'), h('div.btns', null, A.cats.map(function (c, i) { return h('button.pill', { k: 'rc' + i, 'aria-pressed': f.cat === c ? 'true' : 'false', onclick: function () { f.cat = c; S.err = ''; draw(); } }, c); }), isLead(A.me) && h('button.tx', { k: 'rce', type: 'button', onclick: function () { openCat('rce'); } }, '✎ 유형 고치기'))), S.ct && S.ctk === 'rce' && catPop(f),
       h('div', { role: 'group', 'aria-label': '이 과제는 직접 평가 대상인가요?' }, h('span.lb', null, '이 과제는 직접 평가 대상인가요?'), h('div.btns', null, EVK.map(function (x, i) { return h('button.pill', { k: 'rk' + i, type: 'button', 'aria-pressed': f.evk === x[0] ? 'true' : 'false', onclick: function () { f.evk = x[0]; S.err = ''; draw(); } }, x[1]); })),
-        f.evk && h('p.note', { style: 'margin:8px 0 0' }, f.evk === 'Y' ? '끝나면 성과 관리에 ‘평가 전’으로 들어가고, 팀장이 평가해요.' : '성과 관리에는 나오지 않아요.')),
+        f.evk && h('p.note', { style: 'margin:8px 0 0' }, f.evk === 'Y' ? '끝나면 성과 관리에 ‘평가 전’으로 들어가고, 팀장이 평가해요.' : '평가하지 않아요. 마감을 지켰는지만 성과 관리의 기한관리에 나와요.')),
       h('div', null, h('span.lb', null, '담당자 ', h('small', { style: 'font-weight:500;color:#515154' }, '여러 명 고를 수 있어요')), whoPick(f.who, function (L) { f.who = L; f.lead = L[0] || ''; S.err = ''; draw(); }),
         f.who.length > 0 && h('p.sub', { style: 'margin:8px 0 0;font-size:14px' }, f.lead[0] === '@' ? whoAsg(part(f.lead)) + ' 담당자를 정해요.' : h('b', { style: 'color:#1d1d1f' }, '담당 ' + f.who.length + '명: ' + f.who.map(nm).join(', ')), f.who.length > 1 && ' · 하나의 업무를 함께 맡고, 누구든 상태를 바꿀 수 있어요.')),
       f.who.some(function (w) { return part(w) === DP; }) && h('p.only', { style: 'margin:0' }, '배너, 이미지처럼 늘 있는 디자인이면 ', h('button.lnk', { type: 'button', k: 'rds', onclick: function () { go('des'); dNew(); } }, '디자인 의뢰'), '로 보내주세요. 여기로 보내면 평가 대상 업무가 돼요.'),
