@@ -1298,10 +1298,10 @@ MENU_PRICE = "💰 최저가 관리"   # 260820 신설 — 외부몰 최저가 �
 MENU_ADSIM = "🧮 자사몰 광고비 시뮬레이션"   # 항목39(261011) 신설 — 궁금한 것 4번째(매출 DB와 무관한 계산기)
 MENU_OVX = "⚖️ 자사몰 VS 외부몰 판매"   # 항목66(261217) 신설 — 궁금한 것 5번째(채널별 수수료 반영 순이익 비교)
 MENU_WORK = "🗂️ 업무·프로젝트"   # 261223 신설 — 팀 워크웨어(내 업무·프로젝트). 매출 DB와 무관
-MENU_PNL = "💹 손익·BEP 시뮬레이터"   # 261223 신설 — 손익계산서 + BEP 예측. 매출은 매출 DB에서 바로 읽음(261223)
+MENU_PNL = "💹 손익,BEP 분석"   # 261223 신설 — 손익계산서 + BEP 예측. 매출은 매출 DB에서 바로 읽음(261223)
 MENU_MON = "📥 월 자료 등록"   # 261228 신설 — 비용 로우데이터를 엑셀로 올리면 손익·BEP 화면의 추정값 대신 쓰인다
-MENU_KPI = "📑 매출·광고비 기본 지표 보기"   # 항목89(261231) 신설 — 사업계획·매출·광고비 월별 표(엑셀로 관리하던 표)
-MENU_EXF = "🏬 외부몰 수수료·비용 현황 (틀)"   # 항목91(261231) 신설 — 외부몰 정산 엑셀을 메뉴로 옮기는 첫 단계(숫자 없이 틀만)
+MENU_KPI = "📑 매출/광고비/고객 월간 흐름"   # 항목89(261231) 신설 — 사업계획·매출·광고비 월별 표(엑셀로 관리하던 표)
+MENU_EXF = "🏬 외부몰 유통 비용 분석"   # 항목91(261231) 신설 — 외부몰 정산 엑셀을 메뉴로 옮기는 첫 단계(숫자 없이 틀만)
 # 항목80(261225): 손익·광고 새 화면 목업 4개 — 화면 확인용(계산 기능 없음). 정식 화면이 나오면 이 줄들과 render_mock을 지운다
 MENU_MK_PNL = "🧾 매장별 손익 (목업)"
 MENU_MK_EFF = "🎯 광고 효율 (목업)"
@@ -17656,7 +17656,7 @@ post('streamlit:componentReady', { apiVersion: 1 });
 
 
 # ==============================================================================
-# SECTION X. 💹 손익·BEP 시뮬레이터 — 261223 신설 · 1단계(틀)
+# SECTION X. 💹 손익,BEP 분석(옛 이름 손익·BEP 시뮬레이터) — 261223 신설 · 1단계(틀)
 #   위: 손익계산서(당월·누계·월별, 전년·목표 대비, 매출 대비 비중) / 아래: BEP 시뮬레이터(27년 예측)
 #   · 저장소가 공개 상태라 손익 숫자는 코드에 적지 않는다. 관리자가 화면에서 올린 데이터 파일(JSON)을
 #     pnl_snapshot 테이블에 저장해 두고 거기서만 읽는다. 여기에 금액·비율을 직접 쓰지 말 것.
@@ -18090,7 +18090,7 @@ def _pnl_upload(cur):
 
 
 def render_pnl_sim():
-    """💹 손익·BEP 시뮬레이터 메뉴."""
+    """💹 손익,BEP 분석 메뉴."""
     import json
     try:
         _pnl_ensure_table()
@@ -18124,7 +18124,7 @@ def render_pnl_sim():
 
 _PNL_HTML = r"""<!DOCTYPE html>
 <html lang="ko" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>온라인 손익·BEP 시뮬레이터</title>
+<title>온라인 손익,BEP 분석</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#111214);--ink:light-dark(#111,#f1f1ef);--sub:light-dark(#5c5f66,#a5a8ae);--line:light-dark(#dcdee2,#33363b);--soft:light-dark(#f3f4f6,#1b1d20);--up:light-dark(#1f6fd0,#5aa5f5);--down:light-dark(#d4312f,#f17676);--upf:light-dark(#257de0,#338ced);--downf:light-dark(#ec4647,#eb6263);--prev:light-dark(#a9adb5,#6d7178);--est:light-dark(#6b6f76,#a5a8ae);--erp:light-dark(#ffe45c,#6b5800)}
@@ -18912,7 +18912,7 @@ def _gl_upload_box(recs):
             st.error("담당자 지정이 바뀌었어요. 새로고침한 뒤 다시 올려 주세요.")
             return
         _mon_save(packs)
-        st.session_state["mon_flash"] = "회계 ERP 비용을 저장했어요. 손익·BEP 시뮬레이터에 바로 반영돼요."
+        st.session_state["mon_flash"] = "회계 ERP 비용을 저장했어요. 손익,BEP 분석에 바로 반영돼요."
         st.session_state["gl_ver"] = ver + 1
         st.rerun()
 
@@ -18944,7 +18944,7 @@ def _gl_set_edit():
                 prov = {k: v for k, v in cur.get("prov", {}).items() if not k.startswith(f"{y}-")}
                 prov.update({f"{y}-{i + 1:02d}": float(v) for i, v in enumerate(tab["충당금 확정액"]) if pd.notna(v)})
                 _pnl_put("mon_set", json.dumps({"fix_comm": int(fix), "prov": prov}))
-                st.success("저장했어요. 손익·BEP 시뮬레이터에 바로 반영돼요.")
+                st.success("저장했어요. 손익,BEP 분석에 바로 반영돼요.")
 
 
 def _mon_label(key):
@@ -19070,7 +19070,7 @@ def _mon_upload_box(recs, mine):
             st.error("담당자 지정이 바뀌었어요. 새로고침한 뒤 다시 올려 주세요.")
             return
         _mon_save(packs)
-        st.session_state["mon_flash"] = f"{len(packs)}건을 저장했어요. 손익·BEP 시뮬레이터에 바로 반영돼요."
+        st.session_state["mon_flash"] = f"{len(packs)}건을 저장했어요. 손익,BEP 분석에 바로 반영돼요."
         st.session_state["mon_ver"] = ver + 1
         st.rerun()
 
@@ -19140,7 +19140,7 @@ def render_mon_upload():
 
 
 # ==============================================================================
-# 📑 매출·광고비 기본 지표 보기 — 항목89(261231, 중태님): 엑셀로 관리하던 월별 표를 메뉴로 옮김
+# 📑 매출/광고비/고객 월간 흐름(옛 이름 매출·광고비 기본 지표 보기) — 항목89(261231, 중태님): 엑셀로 관리하던 월별 표를 메뉴로 옮김
 #   · 큰 지표 3개: 사업계획 / 매출 / 광고비. 순서: 전체 → 자사몰 → 네이버 브랜드스토어 → 외부 채널(직입점·벤더) → 외부 매장별
 #   · 매출 = 무조건 매출 DB 전체(매장 제외 없음, 부가세 포함). 직입점·벤더 구분 = 매장 기준정보의 '유통성격'.
 #   · 광고비 총액 = 회계 ERP 비용(mon|gl)의 광고선전비 × 1.1. 매장별 = 같은 회계 파일의 전표에서 찾은 매장(mon|ga).
@@ -19280,7 +19280,7 @@ def _ga_preview(packs, lost):
     if lost is not None and len(lost):
         st.warning(f"매장을 못 찾은 광고비 전표가 {len(lost):,}줄, {lost['금액'].sum():,.0f}원 있어요. 저장하면 '부족한 차액'에 들어가요.")
         with st.expander("매장을 못 찾은 전표 보기"):
-            st.caption("이 목록은 저장하지 않아요. '매출·광고비 기본 지표 보기' 메뉴에서 팀장이 단어와 매장을 연결한 뒤 다시 올리면 찾을 수 있어요.")
+            st.caption("이 목록은 저장하지 않아요. '매출/광고비/고객 월간 흐름' 메뉴에서 팀장이 단어와 매장을 연결한 뒤 다시 올리면 찾을 수 있어요.")
             st.dataframe(lost.sort_values("금액", ascending=False).head(300).style.format({"금액": "{:,.0f}"}), hide_index=True, use_container_width=True)
 
 
@@ -19577,7 +19577,7 @@ def _kpi_excel(rows, year, live, unit, cum):
     ws = wb.active
     ws.title = f"{year}년 기본지표"
     font, thin, fill = "맑은 고딕", Side(style="thin", color="D9D9D9"), lambda c: PatternFill("solid", fgColor=c)
-    ws["A1"] = f"{year}년 매출·광고비 기본 지표"
+    ws["A1"] = f"{year}년 매출/광고비/고객 월간 흐름"
     ws["A1"].font = Font(name=font, bold=True, size=14)
     ws["A2"] = f"금액: {unit}, 부가세 포함. 누계는 {f'1~{cum}월' if cum else '아직 없음'}" + (f", {live}월은 진행 중" if live else "")
     ws["A2"].font = Font(name=font, size=9, color="6E6E73")
@@ -19633,7 +19633,7 @@ def _kpi_alias_edit(names):
 
 
 def render_kpi(df):
-    """📑 매출·광고비 기본 지표 보기."""
+    """📑 매출/광고비/고객 월간 흐름."""
     st.subheader(MENU_KPI)
     if df.empty or "_판매일" not in df.columns or "매장코드" not in df.columns:
         st.info("매출 데이터를 먼저 올려 주세요.")
@@ -19697,7 +19697,7 @@ def render_kpi(df):
     st.dataframe(stat, hide_index=True, use_container_width=True)
     t1, t2 = st.tabs(["① 회계 파일 올리기 (매월)", "② 매장별 광고비 양식 받기·올리기 (매월)"])
     with t1:
-        st.caption("'월 자료 등록' 메뉴와 같은 자료예요. 어느 쪽에서 올려도 손익·BEP 화면과 이 화면에 함께 반영돼요.")
+        st.caption("'월 자료 등록' 메뉴와 같은 자료예요. 어느 쪽에서 올려도 손익,BEP 분석과 이 화면에 함께 반영돼요.")
         if "gl" in mine:
             _gl_upload_box(recs)
         else:
@@ -19718,7 +19718,7 @@ def render_kpi(df):
 
 
 # ==============================================================================
-# 🏬 외부몰 수수료·비용 현황 — 항목91(261231, 중태님): 엑셀 '외부몰 수수료 및 비용 현황' 표를 메뉴로 옮기는 첫 단계
+# 🏬 외부몰 유통 비용 분석(옛 이름 외부몰 수수료·비용 현황) — 항목91(261231, 중태님): 엑셀 '외부몰 수수료 및 비용 현황' 표를 메뉴로 옮기는 첫 단계
 #   · 지금은 표의 틀만 보여 준다. 모든 숫자 칸은 비어 있고 DB에서 금액을 읽지 않는다.
 #   · 줄마다 자료를 어디서 가져올지 적어 둔다: erp 매출 DB / ad 광고비 양식(mon|ad) / up 추가 업로드(mon|uc 또는 새 칸) / calc ERP 계산
 #   · 회계 자료(mon|gl)는 매장 구분 없는 월 합계라 매장별 칸을 채우지 못한다. 합계를 맞춰 보는 용도로만 쓴다.
@@ -19834,7 +19834,7 @@ def _exf_cols(merges):
 
 
 def render_ext_fee():
-    """🏬 외부몰 수수료·비용 현황 (틀)."""
+    """🏬 외부몰 유통 비용 분석(지금은 틀만)."""
     st.subheader(MENU_EXF)
     st.markdown("<div style='padding:10px 0 4px;color:#48484a'>표의 틀만 먼저 보는 화면이에요. 숫자는 아직 연결하지 않아 모두 비어 있어요.</div>", unsafe_allow_html=True)
     c1, c2, c3 = st.columns([1.6, 1, 2], vertical_alignment="bottom")
