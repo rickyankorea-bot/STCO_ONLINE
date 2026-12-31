@@ -1281,13 +1281,14 @@ MENU_OVX = "⚖️ 자사몰 VS 외부몰 판매"   # 항목66(261217) 신설 �
 MENU_WORK = "🗂️ 업무·프로젝트"   # 261223 신설 — 팀 워크웨어(내 업무·프로젝트). 매출 DB와 무관
 MENU_PNL = "💹 손익·BEP 시뮬레이터"   # 261223 신설 — 손익계산서 + BEP 예측. 매출은 매출 DB에서 바로 읽음(261223)
 MENU_MON = "📥 월 자료 등록"   # 261228 신설 — 비용 로우데이터를 엑셀로 올리면 손익·BEP 화면의 추정값 대신 쓰인다
+MENU_KPI = "📑 매출·광고비 기본 지표 보기"   # 항목89(261231) 신설 — 사업계획·매출·광고비 월별 표(엑셀로 관리하던 표)
 # 항목80(261225): 손익·광고 새 화면 목업 4개 — 화면 확인용(계산 기능 없음). 정식 화면이 나오면 이 줄들과 render_mock을 지운다
 MENU_MK_PNL = "🧾 매장별 손익 (목업)"
 MENU_MK_EFF = "🎯 광고 효율 (목업)"
 MENU_MK_BUD = "📣 광고 예산·소진 (목업)"
 MENU_MK_UP = "📥 월 자료 등록 (목업)"
 MOCK_MENUS = {MENU_MK_PNL: "pnl", MENU_MK_EFF: "eff", MENU_MK_BUD: "bud", MENU_MK_UP: "up"}   # 메뉴 → 목업 파일의 화면 이름
-MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_MON, *MOCK_MENUS, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
+MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_KPI, MENU_MON, *MOCK_MENUS, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
          MENU_INV, MENU_TRND, MENU_RTN, MENU_SET, MENU_PRICE, MENU_ADSIM, MENU_OVX]
 
 # 사이드바 메뉴 3개 카테고리 구분 (2026-08-20, 중태님 확정 이미지 기준)
@@ -1295,7 +1296,7 @@ MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_MON, *MOCK_MENUS, MENU_WEEK, MENU_
 #   그룹별 radio 1개씩 두고, 선택은 세션 "nav_menu" 한 곳에만 보관(디스패치 로직은 기존 그대로).
 MENU_GROUPS = [
     (None,        [MENU_DASH]),
-    ("개발중",     [MENU_WORK, MENU_PNL, MENU_MON, *MOCK_MENUS]),
+    ("개발중",     [MENU_WORK, MENU_PNL, MENU_KPI, MENU_MON, *MOCK_MENUS]),
     ("Analysis",  [MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY]),
     ("노가다 금지", [MENU_INV, MENU_PRICE]),
     ("궁금한 것",  [MENU_TRND, MENU_RTN, MENU_SET, MENU_ADSIM, MENU_OVX]),
@@ -18401,8 +18402,9 @@ def _mon_parse(blob, now_ym):
                 bad.append(f"{i}행 {'연월' if kind != 'pf' else '날짜'}을 읽지 못했어요. (예: {'2026-11' if kind != 'pf' else '2026-11-23'})")
                 continue
             ym = r.get("연월") or r["시작일"][:7]
-            if ym < "2026-01" or ym > (next_ym if kind == "ad" else now_ym):
-                bad.append(f"{i}행 {ym}은 올릴 수 없는 달이에요. 2026년 1월부터 {'다음 달' if kind == 'ad' else '이번 달'}까지만 받아요.")
+            first = "2025-01" if kind == "ad" else "2026-01"   # 항목89: 광고비는 전년 비교용으로 25년도 받는다
+            if ym < first or ym > (next_ym if kind == "ad" else now_ym):
+                bad.append(f"{i}행 {ym}은 올릴 수 없는 달이에요. {first[:4]}년 1월부터 {'다음 달' if kind == 'ad' else '이번 달'}까지만 받아요.")
                 continue
             for n, _, t in cols:
                 if t in "ktr" and n != "연월":
@@ -18457,7 +18459,7 @@ def _mon_load():
 
 def _mon_unit(key):
     p = key.split("|")
-    return _MON_ACC[p[3]][2] if p[1] == "co" else "gl" if p[1] == "lg" else p[1]
+    return _MON_ACC[p[3]][2] if p[1] == "co" else "gl" if p[1] in ("lg", "ga") else p[1]
 
 
 def _mon_units_of_me():
@@ -18491,7 +18493,7 @@ def _mon_act(recs, year=2026, conf=None):
     share = {int(k[-2:]): r["rows"][0]["b2c"] for k, r in recs.items() if k.startswith(f"mon|lg|{year}-")}
     for key, rec in recs.items():
         p = key.split("|")
-        if p[1] == "pf" or not p[2].startswith(f"{year}-"):
+        if p[1] in ("pf", "ga") or not p[2].startswith(f"{year}-"):
             continue
         m = int(p[2][5:7])
         if p[1] == "lg":
@@ -18521,8 +18523,8 @@ def _mon_act(recs, year=2026, conf=None):
     return out
 
 
-def _mon_book(recs, ym):
-    """그 달의 입력 양식(xlsx). 이미 올린 달이면 올린 값, 아니면 최근 달의 매장·매체 목록만 채운다."""
+def _mon_book(recs, ym, kinds=None):
+    """그 달의 입력 양식(xlsx). kinds를 주면 그 시트만 넣는다. 이미 올린 달이면 올린 값, 아니면 최근 달의 매장·매체 목록만 채운다."""
     import io
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment
@@ -18539,11 +18541,26 @@ def _mon_book(recs, ym):
         if f"mon|{kind}|{ym}" in recs:
             return recs[f"mon|{kind}|{ym}"]["rows"]
         old = sorted(k for k in recs if k.startswith(f"mon|{kind}|") and k < f"mon|{kind}|{ym}")
+        ga = recs.get(f"mon|ga|{ym}")
+        if kind == "ad" and kinds and ga:   # 항목89: 회계 자료가 있는 달은 매장을 모르는 매체(자사몰·네이버로 나누기)와 회계에 없는 외부 매장만 넣는다
+            lack = {}
+            for r in ga["rows"]:
+                if not r["매장코드"]:
+                    lack[r["매체"]] = lack.get(r["매체"], 0) + r["금액"] * 1.1
+            return [{"연월": ym, "매장코드": c, "매장명(참고)": n, "매체": m, "비고": f"회계 합계 {v:,.0f}원" + (" 중 자사몰·네이버 몫만 넣고, 외부몰은 아래 매장 줄에 넣어 주세요" if m == "기타" else "을 매장별로 나눠 주세요")}
+                    for m, v in lack.items() for c, n in ((_PNL_OWN, "온라인통합몰"), ("SD165", "SD 네이버스토어"))] + [
+                {"연월": ym, "매장코드": c, "매장명(참고)": n, "매체": m} for c, n, m in
+                dict.fromkeys([(r["매장코드"], r.get("매장명(참고)", ""), r["매체"]) for r in recs[old[-1]]["rows"]] if old else _KPI_FORM_ROWS)
+                if c not in (_PNL_OWN, *NAVER_MERGE_CODES) and c not in {r["매장코드"] for r in ga["rows"]}]
+        if not old and kind == "ad" and kinds:   # 항목89: 처음 받는 양식에도 매장·매체 이름을 넣어 준다
+            return [{"연월": ym, "매장코드": c, "매장명(참고)": n, "매체": m} for c, n, m in _KPI_FORM_ROWS]
         return [{"연월": ym, **{n: r.get(n) for n in ("매장코드", "매장명(참고)", "매체") if n in r}} for r in recs[old[-1]]["rows"]] if old else []
 
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
     for kind, title in _MON_SHEETS.items():
+        if kinds and kind not in kinds:
+            continue
         ws, cols, body = wb.create_sheet(title), _MON_COLS[kind], rows(kind)
         for j, (n, w, t) in enumerate(cols, 1):
             c = ws.cell(1, j, n)
@@ -18568,7 +18585,7 @@ def _mon_book(recs, ym):
             dv.add(f"{opt[0]}2:{opt[0]}600")
     ws = wb.create_sheet("작성방법")
     ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 20, 100
-    for i, (a, b) in enumerate(_MON_GUIDE, 1):
+    for i, (a, b) in enumerate([g for g in _MON_GUIDE if not kinds or g[0] in ("올리는 때", "금액", "이름", "광고비")], 1):
         ws.cell(i, 1, a).font = Font(name=font, bold=True, size=10)
         ws.cell(i, 2, b).font = Font(name=font, size=10)
         ws.cell(i, 2).alignment = Alignment(wrap_text=True, vertical="top")
@@ -18654,7 +18671,7 @@ def _gl_logis(sheet):
     return out if out[2000 + int(y[1])] else None
 
 
-def _gl_split(df, warns):
+def _gl_split(df, warns, ads=None):
     """전표 표 → {연월: {항목: 원}}, 분류되지 않은 온라인 부서 금액 표."""
     df = df.copy()
     day = pd.to_datetime(df["전표일자"].map(lambda v: str(int(v)) if isinstance(v, (int, float)) and pd.notna(v) and 19000101 <= v <= 21001231 else v),
@@ -18678,6 +18695,8 @@ def _gl_split(df, warns):
     item[team & (df["예산명"] == "인건비")] = "labor"
     for k, (name, depts) in _GL_RULES.items():
         item[(df["예산명"] == name) & df["귀속부서"].isin(depts)] = k
+    if ads is not None:   # 항목89: 광고선전비 전표에서 매장을 찾기 위해 따로 모은다(저장은 매장·매체별 합계만)
+        ads.append(df[item == "ad"])
     g = df[item != ""].groupby(["_ym", item[item != ""]])["_amt"].sum()
     out = {ym: {k: 0 for k in _GL_NAME} for ym in sorted(df["_ym"].unique())}
     for (ym, k), v in g.items():
@@ -18687,7 +18706,7 @@ def _gl_split(df, warns):
     return out, rest
 
 
-def _gl_parse(files, now_ym):
+def _gl_parse(files, now_ym, ads=None):
     """[(파일 이름, bytes)] → (저장할 묶음, 안내 문장, 분류되지 않은 금액 표). 읽을 수 없으면 ValueError."""
     warns, budget, logis = [], [], []
     for name, blob in files:
@@ -18708,7 +18727,7 @@ def _gl_parse(files, now_ym):
     if budget:
         mon, rests = {}, []
         for name, b in budget:   # 25년과 26년 파일을 함께 올릴 수 있다. 같은 달이 겹치면 두 번 더해지므로 막는다
-            one, r = _gl_split(b, warns)
+            one, r = _gl_split(b, warns, ads)
             if not one:
                 raise ValueError(f"{name}: 전표일자와 집행금액을 읽지 못했어요. 파일을 확인해 주세요.")
             both = sorted(set(one) & set(mon))
@@ -18746,7 +18765,9 @@ def _gl_upload_box(recs):
         return
     try:
         with st.spinner("비용을 항목별로 나누고 있어요."):
-            packs, warns, rest = _gl_parse([(u.name, u.getvalue()) for u in ups], now_kst().strftime("%Y-%m"))
+            ads = []
+            packs, warns, rest = _gl_parse([(u.name, u.getvalue()) for u in ups], now_kst().strftime("%Y-%m"), ads)
+            lost = _ga_attach(packs, ads)
     except ValueError as ex:
         st.error(str(ex))
         return
@@ -18771,6 +18792,7 @@ def _gl_upload_box(recs):
             st.warning(f"{', '.join(miss)}은 물류보고서의 B2C 비중이 없어요. "
                        + ("그 해에 올린 달들의 평균 비중으로 물류비를 추정해요." if any(x[:4] == y for x in have) else
                           f"물류보고서를 올리기 전까지 물류비는 {'공식 손익 값' if y == '2025' else '추정값'}을 그대로 써요."))
+    _ga_preview(packs, lost)
     if lg:
         for y in sorted({ym[:4] for ym in lg}, reverse=True):
             st.markdown(f"**{y}년 물류비 중 온라인(B2C) 비중**: " + ", ".join(f"{int(ym[5:])}월 {x:.1%}" for ym, x in sorted(lg.items()) if ym[:4] == y))
@@ -18824,7 +18846,7 @@ def _gl_set_edit():
 def _mon_label(key):
     p = key.split("|")
     return {"co": lambda: f"{p[2]} 전사비용 {p[3]}", "pf": lambda: f"{p[2]}~{p[3][5:]} 광고성과 {p[4]} {p[5]}"}.get(
-        p[1], lambda: f"{p[2]} {({'gl': '회계 ERP 비용', 'lg': '물류보고서 B2C 비중'} | _MON_SHEETS)[p[1]]}")()
+        p[1], lambda: f"{p[2]} {({'gl': '회계 ERP 비용', 'ga': '회계 매장별 광고비', 'lg': '물류보고서 B2C 비중'} | _MON_SHEETS)[p[1]]}")()
 
 
 def _mon_save(packs):
@@ -19011,6 +19033,579 @@ def render_mon_upload():
                 for k in ("mon_del_k", "mon_del_ok"):
                     st.session_state.pop(k, None)
                 st.rerun()
+
+
+# ==============================================================================
+# 📑 매출·광고비 기본 지표 보기 — 항목89(261231, 중태님): 엑셀로 관리하던 월별 표를 메뉴로 옮김
+#   · 큰 지표 3개: 사업계획 / 매출 / 광고비. 순서: 전체 → 자사몰 → 네이버 브랜드스토어 → 외부 채널(직입점·벤더) → 외부 매장별
+#   · 매출 = 무조건 매출 DB 전체(매장 제외 없음, 부가세 포함). 직입점·벤더 구분 = 매장 기준정보의 '유통성격'.
+#   · 광고비 총액 = 회계 ERP 비용(mon|gl)의 광고선전비 × 1.1. 매장별 = 같은 회계 파일의 전표에서 찾은 매장(mon|ga).
+#     전표에 매장 이름이 없어도 한 매장에서만 쓰는 매체(_GA_MEDIA_STORE)는 그 매장으로 넣는다.
+#     외부몰은 회계에 매장 구분이 없어 양식으로 직접 입력한다(261231 중태님 확인). 메타·네이버 GFA처럼 두 매장에 걸친 매체도 '광고비' 양식(mon|ad)의 금액으로 나눈다. 마감 전인 달은 양식만 쓴다.
+#     회계 총액과 매장별 합계가 다르면 '부족한 차액' 줄로 보여 준다.
+#   · 저장소가 공개 상태라 금액·거래처 이름을 코드에 적지 말 것. 전표 원본(적요·거래처)은 저장하지 않는다.
+# ==============================================================================
+_KPI_ALIAS_KEY = "ga_alias"   # 팀장이 화면에서 정하는 '전표에 이 단어가 있으면 이 매장' 목록
+_GA_SKIP = {"전표일자", "귀속부서", "예산명", "계정명", "집행금액", "전표번호"}   # 매장을 찾을 때 보지 않는 칸
+# 매장명과 다르게 적는 말 → 매장코드. 자사몰은 뜻이 넓은 말이라 다른 매장을 못 찾았을 때만 쓴다
+_GA_WORDS = [("쿠팡그로스", "SD185"), ("로켓그로스", "SD185"), ("그로스", "SD185"), ("지마켓", "SD178"), ("브랜드스토어", "SD165"),
+             ("스마트스토어", "SD165"), ("네이버스토어", "SD165"), ("스토어팜", "SD165"), ("오늘배송", "SD174"), ("ssf", "SD175"),
+             ("cg직영몰", "SD065")]
+_GA_OWN_WORDS = ("자사몰", "통합몰", "공식몰", "stco.co.kr")
+_GA_MEDIA = [("브랜드검색", "네이버 브랜드검색광고"), ("쇼핑검색", "네이버 쇼핑검색광고"), ("맨즈탭", "네이버 맨즈탭"), ("gfa", "네이버 GFA"),
+             ("성과형디스플레이", "네이버 GFA"), ("애드부스트", "애드부스트"), ("쇼핑파트너", "쇼핑파트너센터"), ("플친", "카카오톡 플친"),
+             ("플러스친구", "카카오톡 플친"), ("알림톡", "카카오톡 플친"), ("친구톡", "카카오톡 플친"), ("카카오모먼트", "카카오모먼트"),
+             ("메타", "메타"), ("페이스북", "메타"), ("인스타", "메타"), ("facebook", "메타"), ("meta", "메타"), ("모비온", "모비온"),
+             ("구글", "구글"), ("google", "구글"), ("크리테오", "크리테오"), ("criteo", "크리테오"), ("aedi", "AEDI"), ("바이럴", "바이럴"),
+             ("체험단", "체험단"), ("촬영", "촬영샘플"), ("검색광고", "네이버 검색광고"), ("파워링크", "네이버 검색광고"), ("카카오", "카카오 기타")]
+# 전표에 매장 이름이 없을 때 매체로 정하는 매장(261231, 엑셀 25·26년에서 한 매장에서만 쓴 매체). 메타·GFA·맨즈탭·브랜드검색은 두 매장이 써서 넣지 않는다
+_GA_MEDIA_STORE = {**{m: "SD065" for m in ("네이버 검색광고", "카카오톡 플친", "카카오모먼트", "카카오 기타", "구글", "크리테오", "애드부스트", "모비온", "AEDI",
+                                         "쇼핑파트너센터", "촬영샘플")}, "네이버 쇼핑검색광고": "SD165", "바이럴": "공용", "체험단": "공용"}
+# 올린 자료가 하나도 없을 때 양식에 미리 넣는 줄 (매장코드, 매장명, 매체)
+_KPI_FORM_ROWS = ([("SD065", "온라인통합몰", m) for m in ("네이버 검색광고", "네이버 브랜드검색광고", "네이버 GFA", "네이버 맨즈탭", "카카오톡 플친", "메타",
+                                                    "구글", "크리테오", "애드부스트", "카카오모먼트", "법인카드정산(기타)")]
+                  + [("SD165", "SD 네이버스토어", m) for m in ("네이버 쇼핑검색광고", "네이버 맨즈탭", "네이버 GFA", "메타", "법인카드정산(기타)")]
+                  + [(c, n, "몰 광고") for c, n in (("SD182", "SD 무신사"), ("SD184", "SD 쿠팡"), ("SD185", "SD 쿠팡(그로스)"), ("SD166", "SD 하프클럽"),
+                                                 ("SD178", "SD G마켓"))] + [("공용", "여러 매장", "바이럴"), ("공용", "여러 매장", "체험단")])
+
+
+def _ga_norm(s):
+    import re
+    return re.sub(r"[\s()\[\]_\-·,/]", "", str(s)).lower()
+
+
+def _ga_alias():
+    import json
+    r = _pnl_get(_KPI_ALIAS_KEY)
+    return [(a, b) for a, b in json.loads(r["v"])] if r else []
+
+
+def _ga_finder(names, sales, alias):
+    """전표 글자 → 매장코드를 찾는 함수. names = {매장코드: 매장명}, sales = {(연월, 매장코드): 매출}, alias = [(단어, 매장코드)].
+    순서: 화면에서 정한 단어 → 매장코드 → 매장명 전체 → 브랜드 글자를 뺀 매장명(여럿이면 그 달 매출이 가장 큰 매장) → 자사몰."""
+    import re
+    alias = sorted(((_ga_norm(a), c) for a, c in alias if _ga_norm(a)), key=lambda x: -len(x[0]))
+    full, bare = {}, {}
+    for c, n in names.items():
+        k = _ga_norm(n)
+        if c == _PNL_OWN or len(k) < 2:
+            continue
+        full[k] = c
+        b = _ga_norm(re.sub(r"^[A-Za-z]{2}\s*", "", str(n).strip()))
+        if len(b) >= 2 and not b.startswith("온라인통합몰"):
+            bare.setdefault(b, []).append(c)
+    for w, c in _GA_WORDS:
+        if c in names:
+            bare[w] = [c]
+    full, bare = (sorted(d.items(), key=lambda x: -len(x[0])) for d in (full, bare))
+
+    def find(raw, ym):
+        t = _ga_norm(raw)
+        for w, c in alias:
+            if w in t:
+                return c
+        for g in re.findall(r"(?<![A-Z0-9])[A-Z0O][A-Z]\d{3}(?![0-9])|(?<![A-Z0-9])0D\d{3}(?![0-9])", str(raw).upper()):
+            if g in names:
+                return g
+        for k, c in full:
+            if k in t:
+                return c
+        for k, cs in bare:
+            if k in t:
+                return max(cs, key=lambda c: (sales.get((ym, c), 0), c.startswith("SD")))
+        return _PNL_OWN if any(w in t for w in _GA_OWN_WORDS) else ""
+    return find
+
+
+def _ga_rows(ad, find):
+    """광고선전비 전표 → ({연월: [{매장코드, 매체, 금액}]}(부가세 제외), 매장을 못 찾은 전표 요약 표)."""
+    cols = [c for c in ad.columns if c not in _GA_SKIP and not str(c).startswith("_")
+            and pd.to_numeric(ad[c], errors="coerce").notna().mean() < 0.9]   # 숫자·날짜 칸은 뺀다
+    rank = lambda c: 0 if any(w in str(c) for w in ("적요", "내용", "비고")) else 1 if "매장" in str(c) else 2   # 거래처와 적요가 다르면 적요가 맞다
+    cols = sorted(cols, key=rank)
+    got, lost = {}, []
+    for i, row in enumerate(ad[cols].itertuples(index=False, name=None)):
+        cell = [(rank(c), str(v).strip()) for c, v in zip(cols, row) if v is not None and v == v and str(v).strip()]
+        raw = " | ".join(v for _, v in cell)
+        ym, amt = ad["_ym"].iat[i], float(ad["_amt"].iat[i])
+        media = next((m for k in range(3) for w, m in _GA_MEDIA if w in _ga_norm(" ".join(v for q, v in cell if q == k))), "기타")
+        code = next((c for k in range(3) if (c := find(" ".join(v for q, v in cell if q == k), ym))), "") or _GA_MEDIA_STORE.get(media, "")
+        k = (code, media)
+        got.setdefault(ym, {})[k] = got.setdefault(ym, {}).get(k, 0.0) + amt
+        if not code:
+            lost.append({"연월": ym, "매체": media, "전표 내용": raw[:160], "금액": amt})
+    out = {ym: [{"매장코드": c, "매체": m, "금액": round(v)} for (c, m), v in sorted(d.items())] for ym, d in got.items()}
+    return out, pd.DataFrame(lost, columns=["연월", "매체", "전표 내용", "금액"])
+
+
+def _ga_attach(packs, ads):
+    """회계 파일의 광고선전비 전표를 매장·매체별로 나눠 packs에 mon|ga|연월로 넣고, 매장을 못 찾은 전표 표를 돌려준다.
+    여기서 문제가 생겨도 기존 비용 저장은 그대로 되게 한다."""
+    try:
+        ads = [a for a in ads if len(a)]
+        if not ads:
+            return None
+        sales, _ = _kpi_sales_of(load_db())
+        amt = {(f"{y}-{m:02d}", c): v for y, m, c, v in zip(sales["y"], sales["m"], sales["매장코드"], sales["v"])}
+        find = _ga_finder(_kpi_names(sales), amt, _ga_alias())
+        lost = []
+        for a in ads:   # 25년과 26년 파일은 칸 구성이 다를 수 있어 따로 읽는다
+            got, miss = _ga_rows(a, find)
+            packs.update({f"mon|ga|{ym}": {"rows": r} for ym, r in got.items() if f"mon|gl|{ym}" in packs})
+            lost.append(miss)
+        return pd.concat(lost)
+    except Exception as ex:
+        st.warning(f"광고선전비를 매장별로 나누지 못했어요({type(ex).__name__}). 총액은 그대로 저장할 수 있어요.")
+        return None
+
+
+def _ga_preview(packs, lost):
+    """저장하기 전에 매장별로 나눈 광고비를 보여 준다."""
+    r = [{"연월": k.split("|")[2], **x} for k, v in packs.items() if k.startswith("mon|ga|") for x in v["rows"]]
+    if not r:
+        return
+    t = pd.DataFrame(r)
+    names = _kpi_names(_kpi_sales_of(load_db())[0])
+    t["매장"] = t["매장코드"].map(lambda c: f"{c} {names.get(c, '')}".strip() if c else "매장을 못 찾음")
+    for y in sorted({ym[:4] for ym in t["연월"]}, reverse=True):
+        g = t[t["연월"].str[:4] == y].pivot_table(index="매장", columns="연월", values="금액", aggfunc="sum", fill_value=0)
+        g.columns = [f"{int(c[5:])}월" for c in g.columns]
+        g.insert(0, "합계", g.sum(axis=1))
+        st.markdown(f"**{y}년 광고선전비를 매장별로 나눈 결과** (원, 부가세 제외)")
+        st.dataframe(g.sort_values("합계", ascending=False).style.format("{:,.0f}"), use_container_width=True)
+    if lost is not None and len(lost):
+        st.warning(f"매장을 못 찾은 광고비 전표가 {len(lost):,}줄, {lost['금액'].sum():,.0f}원 있어요. 저장하면 '부족한 차액'에 들어가요.")
+        with st.expander("매장을 못 찾은 전표 보기"):
+            st.caption("이 목록은 저장하지 않아요. '매출·광고비 기본 지표 보기' 메뉴에서 팀장이 단어와 매장을 연결한 뒤 다시 올리면 찾을 수 있어요.")
+            st.dataframe(lost.sort_values("금액", ascending=False).head(300).style.format({"금액": "{:,.0f}"}), hide_index=True, use_container_width=True)
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _kpi_sales(_df, key):
+    """매출 DB → (월·매장별 매출, 마지막 날과 같은 날짜까지만 더한 전년 같은 달). key = 캐시를 구분하는 값."""
+    t = pd.DataFrame({"y": _df["_판매일"].dt.year.to_numpy(), "m": _df["_판매일"].dt.month.to_numpy(), "d": _df["_판매일"].dt.day.to_numpy(),
+                      "매장코드": _df["매장코드"].astype(str).str.strip().str.upper().to_numpy(), "_채널": _df["_채널"].astype(str).str.strip().to_numpy(),
+                      "v": _df["_매출액"].to_numpy(dtype="float64")})
+    g = t.groupby(["y", "m", "매장코드"], as_index=False).agg(v=("v", "sum"), _채널=("_채널", "last"))
+    last = _df["_판매일"].max()
+    s = t[(t["y"] == last.year - 1) & (t["m"] == last.month) & (t["d"] <= last.day)]
+    return g, s.groupby(["y", "m", "매장코드"], as_index=False).agg(v=("v", "sum"), _채널=("_채널", "last"))
+
+
+def _kpi_sales_of(df):
+    return _kpi_sales(df, (len(df), str(df["_판매일"].max()), float(df["_매출액"].sum(skipna=True))))
+
+
+def _kpi_names(sales):
+    """{매장코드: 매장명}: 매장 기준정보 우선, 없으면 매출 DB의 이름."""
+    out = dict(zip(sales["매장코드"], sales["_채널"]))
+    m = load_master()
+    if m is not None and not m.empty and {"매장코드", "매장명"} <= set(m.columns):
+        out.update({c.upper(): n for c, n in zip(m["매장코드"].astype(str).str.strip(), m["매장명"].astype(str).str.strip())
+                    if n and n.lower() not in ("nan", "none")})
+    return out
+
+
+def _kpi_class():
+    """매장코드 → own 자사몰 / nv 네이버 / direct 직입점 / vendor 벤더 / etc 구분 없음 (매장 기준정보 '유통성격')."""
+    m = load_master()
+    kind = {}
+    if m is not None and not m.empty and "유통성격" in m.columns:
+        kind = {c.strip().upper(): str(k) for c, k in zip(m["매장코드"].astype(str), m["유통성격"])}
+
+    def cls(code):
+        if code == _PNL_OWN:
+            return "own"
+        if code in NAVER_MERGE_CODES or code == NAVER_MERGE_NAME:
+            return "nv"
+        if code in ("공용", COUPANG_MERGE_NAME):
+            return "direct" if code == "공용" else cls(COUPANG_MERGE_CODES[0])
+        k = kind.get(code, "")
+        return "vendor" if "밴더" in k or "벤더" in k else "direct" if "직입" in k else "etc"
+    return cls
+
+
+def _kpi_plan(year, last_year, lead):
+    """그 해의 매장별 월 사업계획(부가세 포함) [{매장코드, m, v}]과 안내 문장. ERP의 사업계획에는 연도와 부가세 구분이 없어서,
+    손익 메뉴에 있는 26년 목표(부가세 제외)와 연간 합계를 비교해 알아낸다: 같으면 26년 부가세 제외, 1.1배면 26년 부가세 포함."""
+    import json
+    import re
+    p = load_plan()
+    rows, py, note = [], last_year, ""
+    if p is not None and not p.empty:
+        s = p[p["dim"] == "store"]
+        s = s[s["code"].str.upper().str.fullmatch(r"[A-Z0-9]{2}\d{3}")]
+        tot, mul = float(s["amount"].sum()), 1.0
+        d = _pnl_get("data")
+        goal = sum(r["rev"] for r in json.loads(d["v"])["p26"]) if d else 0
+        if goal > 0 and tot > 0:
+            r = tot / goal
+            r /= 10 ** round(math.log10(r))   # 원·백만원 단위 차이는 무시
+            if abs(r - 1) < 0.03:
+                py, mul, note = 2026, 1.1, "ERP에 올린 사업계획이 부가세 제외 금액이라 1.1을 곱했어요."
+            elif abs(r - 1.1) < 0.03:
+                py = 2026
+        rows = [{"매장코드": c.upper(), "m": int(m), "v": float(a) * mul} for c, m, a in zip(s["code"], s["month"], s["amount"]) if a]
+        if lead and rows:   # 새해 계획으로 바꿔도 지난 계획을 볼 수 있게 한 부 남겨 둔다
+            body, old = json.dumps(rows, ensure_ascii=False), _pnl_get(f"plan|{py}")
+            if not old or old["v"] != body:
+                _pnl_put(f"plan|{py}", body)
+    if py == year and rows:
+        return rows, note
+    old = _pnl_get(f"plan|{year}")
+    return (json.loads(old["v"]), "") if old else ([], "")
+
+
+def _kpi_ads(recs, year):
+    """그 해의 광고비(부가세 포함). {월: {"tot": 총액, "rows": [{매장코드, 매체, v}] 또는 None, "gl": 회계 총액인지, "src": 매장별 출처, "bud": 예산 섞임, "gap": 부족한 차액, "lack": 차액이 총액의 1%보다 큼}}"""
+    out = {}
+    for m in range(1, 13):
+        ym = f"{year}-{m:02d}"
+        gl, ga, ad = (recs.get(f"mon|{k}|{ym}") for k in ("gl", "ga", "ad"))
+        if not (gl or ad):
+            continue
+        rows, src, bud = None, "", False
+        if ad:
+            rows, src = [{"매장코드": r["매장코드"], "매체": r["매체"], "v": float(_mon_amt("ad", r))} for r in ad["rows"]], "양식"
+            bud = any(r.get("실제금액") is None and r.get("월예산") for r in ad["rows"])
+        if gl and ga:
+            # 회계에서 매장을 찾은 금액 + 매장을 모르는 매체와 회계에 이름이 없는 외부 매장은 양식 금액. 양식만 썼을 때보다 회계 총액에 가까우면 이쪽을 쓴다
+            hit = [{"매장코드": r["매장코드"], "매체": r["매체"], "v": r["금액"] * 1.1} for r in ga["rows"] if r["매장코드"]]
+            lack = {r["매체"] for r in ga["rows"] if not r["매장코드"]}
+            seen = {r["매장코드"] for r in hit}
+            fill = [r for r in rows or [] if r["매체"] in lack or (r["매장코드"] not in (_PNL_OWN, *NAVER_MERGE_CODES) and r["매장코드"] not in seen)]
+            off = lambda x: abs(gl["rows"][0].get("ad", 0) * 1.1 - sum(r["v"] for r in x))
+            if hit and (rows is None or off(hit + fill) <= off(rows) + 10_000):
+                rows, src = hit + fill, "회계+양식" if fill else "회계"
+        tot = gl["rows"][0].get("ad", 0) * 1.1 if gl else sum(r["v"] for r in rows)
+        gap = tot - sum(r["v"] for r in rows or [])
+        out[m] = {"tot": tot, "rows": rows, "gl": bool(gl), "src": src, "bud": bud, "gap": gap, "lack": abs(gap) > max(10_000, abs(tot) * 0.01)}
+    return out
+
+
+def _kpi_shut(year, last):
+    """매출이 마감된 마지막 달(없으면 0)."""
+    return 12 if year < last.year else last.month if last.is_month_end else last.month - 1
+
+
+def _kpi_build(year, sales, same, plan, ads, ads_py, names, last, merges, cum):
+    """화면과 엑셀이 함께 쓰는 줄 목록. cum = 누계 기준 월. 줄 = {b 묶음, k 종류, n 이름, t 형식, v [연간, 누계, 1~12월], par 접는 줄의 묶음}"""
+    cls = _kpi_class()
+    shut, done = _kpi_shut(year, last), cum   # shut = 매출이 마감된 마지막 달, done = 누계를 더하는 마지막 달
+    live = last.month if year == last.year and not last.is_month_end else 0                   # 진행 중인 달
+
+    def frame(rows):
+        f = pd.DataFrame(rows, columns=["매장코드", "m", "매체", "v"])
+        f["_채널"] = f["매장코드"].map(names).fillna(f["매장코드"])
+        return _cb_merge_channels(f, *merges)
+    pick = lambda g, y: g[g["y"] == y].assign(매체="")
+    S, P = _cb_merge_channels(pick(sales, year), *merges), _cb_merge_channels(pick(sales, year - 1), *merges)
+    Q = _cb_merge_channels(pick(same, year - 1), *merges)
+    L = frame([{**r, "매체": ""} for r in plan])
+    A, B = (frame([{**r, "m": m} for m, x in a.items() for r in x["rows"] or []]) for a in (ads, ads_py))
+    for f in (S, P, Q, L, A, B):
+        f["c"] = f["매장코드"].map(cls)
+        for c, n in zip(f["매장코드"], f["_채널"]):
+            names.setdefault(c, n)
+
+    def mon(f, mask=None):
+        g = (f if mask is None else f[mask(f)]).groupby("m")["v"].sum()
+        return [float(g.get(m, 0.0)) for m in range(1, 13)]
+
+    def adm(f, src, mask):   # 자료가 없는 달은 None
+        v = mon(f, mask)
+        return [v[m - 1] if m in src and src[m]["rows"] is not None else None for m in range(1, 13)]
+    add = lambda v, k: sum(x or 0 for x in v[:k])
+    full = lambda v, k: k > 0 and all(x is not None for x in v[:k])
+    div = lambda a, b: a / b if a is not None and b else None
+    rate = lambda a, b: a / b - 1 if a is not None and b else None
+    rows = []
+
+    def block(b, title, mask, ad, ad_p, par="", brief=False):
+        s, p, q, l = mon(S, mask), mon(P, mask), mon(Q, mask), mon(L, mask)
+        s = [None if year == last.year and m > last.month else v for m, v in enumerate(s, 1)]
+        has_l = any(l)
+        if brief and not (any(s) or any(p) or any(ad)):
+            return
+        base = [q[i] if i + 1 == live else p[i] for i in range(12)]   # 진행 중인 달은 전년 같은 날짜까지
+        upto = last.month if year == last.year else 12
+        rows.append({"b": b, "k": "head", "n": title, "t": "", "v": [], "par": par})
+        put = lambda k, n, t, v, pp=par: rows.append({"b": b, "k": k, "n": n, "t": t, "v": v, "par": pp})
+        y2, y1 = str(year)[-2:], str(year - 1)[-2:]
+        put("plan", f"{y2}년 사업계획", "m", [sum(l), add(l, done)] + l if has_l else [None] * 14)
+        put("sale", f"{y2}년 매출", "m", [add(s, 12), add(s, done) if done else None] + s)
+        put("ach", "매출 달성율", "p", [div(add(s, 12), sum(l)), div(add(s, done), add(l, done))] + [div(a, c) for a, c in zip(s, l)])
+        put("ad", f"{y2}년 광고비", "a", [add(ad, 12) if any(x is not None for x in ad) else None, add(ad, done) if full(ad, done) else None] + ad)
+        lack = {m for m in range(1, 13) if b in ("own", "nv") and m in ads and ads[m]["lack"]}   # 매장을 다 나누지 못한 달은 비율과 전년비를 비운다
+        put("adr", "광고비 비율", "p", [div(add(ad, 12), add(s, 12)) if shut == 12 and full(ad, 12) else None, div(add(ad, done), add(s, done)) if full(ad, done) and not lack & set(range(1, done + 1)) else None]
+            + [div(a, c) if i < shut and i + 1 not in lack else None for i, (a, c) in enumerate(zip(ad, s))])
+        put("sg", "매출 전년비", "g", [rate(add(s, upto), add(base, upto)), rate(add(s, done), add(p, done)) if done else None] + [rate(a, c) for a, c in zip(s, base)])
+        put("ag", "광고비 전년비", "g", [rate(add(ad, 12), add(ad_p, 12)) if shut == 12 and full(ad, 12) and full(ad_p, 12) else None,
+                                   rate(add(ad, done), add(ad_p, done)) if full(ad, done) and full(ad_p, done) and not lack & set(range(1, done + 1)) else None]
+            + [rate(a, c) if i < shut and i + 1 not in lack and c is not None else None for i, (a, c) in enumerate(zip(ad, ad_p))])
+        if brief:
+            return
+        put("p1", f"{y1}년 매출", "m", [sum(p), add(p, done) if done else None] + p)
+        put("p2", f"{y1}년 광고비", "a", [add(ad_p, 12) if any(x is not None for x in ad_p) else None, add(ad_p, done) if full(ad_p, done) else None] + ad_p)
+        put("p3", f"{y1}년 광고비 비율", "p", [div(add(ad_p, 12), sum(p)) if full(ad_p, 12) else None, div(add(ad_p, done), add(p, done)) if full(ad_p, done) else None]
+            + [div(a, c) for a, c in zip(ad_p, p)])
+
+    def media(b, mask, by):
+        """광고비를 매체별(또는 매장별)로 나눈 접는 줄. 광고비 줄 바로 아래에 넣는다."""
+        g = A[mask(A)]
+        if g.empty:
+            return
+        lab = g["매체"] if by == "매체" else g["_채널"] + g["매체"].map(lambda x: "" if x in ("몰 광고", "기타", "") else f" {x}")
+        t = g.assign(lab=lab.astype(str)).pivot_table(index="lab", columns="m", values="v", aggfunc="sum")
+        t = t.loc[t.abs().sum(axis=1).sort_values(ascending=False).index]
+        body = []
+        for n, r in t.iterrows():
+            v = [float(r.get(m, 0) or 0) if r.get(m, 0) == r.get(m, 0) else 0.0 for m in range(1, 13)]
+            v = [v[m - 1] if m in ads and ads[m]["rows"] is not None else None for m in range(1, 13)]
+            body.append({"b": b, "k": "md", "n": str(n), "t": "a", "v": [add(v, 12), add(v, done) if full(v, done) else None] + v, "par": f"{b}-md"})
+        at = max(i for i, r in enumerate(rows) if r["b"] == b and r["k"] == "ad") + 1
+        rows[at:at] = body
+
+    tot = [ads[m]["tot"] if m in ads else None for m in range(1, 13)]
+    block("all", "전체", None, tot, [ads_py[m]["tot"] if m in ads_py else None for m in range(1, 13)])
+    gap = [ads[m]["gap"] if m in ads else None for m in range(1, 13)]
+    if any(abs(x or 0) >= 10_000 for x in gap):
+        at = next(i for i, r in enumerate(rows) if r["k"] == "ad") + 1
+        rows.insert(at, {"b": "all", "k": "gap", "n": "부족한 차액", "t": "a", "v": [add(gap, 12), add(gap, done) if full(gap, done) else None] + gap, "par": ""})
+    is_ = lambda *k: (lambda f: f["c"].isin(k))
+    for b, title, ks, by in (("own", "자사몰", ("own",), "매체"), ("nv", "네이버 브랜드스토어", ("nv",), "매체"), ("ext", "외부 채널 합계", ("direct", "vendor", "etc"), ""),
+                             ("direct", "외부 채널: 직입점", ("direct",), "매장"), ("vendor", "외부 채널: 벤더", ("vendor",), "매장"),
+                             ("etc", "외부 채널: 구분 없음", ("etc",), "매장")):
+        mk = is_(*ks)
+        if b == "etc" and not (mk(S).any() or mk(P).any() or mk(A).any()):
+            continue
+        block(b, title, mk, adm(A, ads, mk), adm(B, ads_py, mk))
+        if by:
+            media(b, mk, by)
+        if b not in ("direct", "vendor", "etc") and not (b == "nv" and not merges[1]):
+            continue
+        size = S[mk(S)].groupby("매장코드")["v"].sum()
+        for c in sorted(set(S.loc[mk(S), "매장코드"]) | set(L.loc[mk(L), "매장코드"]) | set(A.loc[mk(A), "매장코드"]), key=lambda c: -size.get(c, 0)):
+            one = lambda f, c=c: f["매장코드"] == c
+            block(f"{b}-{c}", names.get(c, c) if c != "공용" else "공용(여러 매장)", one, adm(A, ads, one), adm(B, ads_py, one), par=f"{b}-st", brief=True)
+    return rows, live
+
+
+def _kpi_cell(v, t, unit):
+    if v is None:
+        return "–"
+    if t in "ma":
+        return f"{v / 1e3:,.0f}" if unit == "천원" else f"{v / 1e6:,.1f}" if t == "a" else f"{v / 1e6:,.0f}"
+    return f"{v:+.1%}" if t == "g" else f"{v:.1%}"
+
+
+_KPI_CSS = """<style>
+*{box-sizing:border-box}body{margin:0;background:transparent;color:#1d1d1f;font-family:Pretendard,'Noto Sans KR','Malgun Gothic',sans-serif;font-size:12.5px;font-variant-numeric:tabular-nums}
+.bar{display:flex;gap:8px;align-items:center;padding:0 0 8px;flex-wrap:wrap}.bar button{font:inherit;padding:6px 12px;border:1px solid #d2d2d7;border-radius:8px;background:#fff;cursor:pointer}
+.bar button:hover,tr.tg th:hover{background:#eef4fb}.bar .u{margin-left:auto;color:#6e6e73;font-size:12px}
+button:focus-visible{outline:2px solid #0066cc;outline-offset:1px}
+.w{height:calc(100vh - 44px);overflow:auto;border:1px solid #d9d9de;border-radius:10px;background:#fff}
+table{border-collapse:separate;border-spacing:0;width:100%;min-width:1120px}
+th,td{padding:5px 6px;border-bottom:1px solid #eeeef1;text-align:right;white-space:nowrap;font-weight:400}
+thead th{position:sticky;top:0;z-index:3;background:#f4f4f6;font-weight:600;border-bottom:1px solid #c9c9cf}
+tbody th{position:sticky;left:0;z-index:2;background:#fff;text-align:left;min-width:170px;border-right:1px solid #e3e3e8}
+thead th:first-child{left:0;z-index:4;text-align:left}
+.c1{background:#fafafc;font-weight:600}.c2{background:#fafafc;font-weight:600;border-right:2px solid #8e8e93}thead .c1,thead .c2{background:#ebebef}
+tr.head th,tr.head td{background:#1f3a5f;color:#fff;font-weight:700;border-bottom:0;padding:7px 9px;font-size:14px}
+tr.head td{border-right:0}tr.head.all th,tr.head.all td{background:#111}tr.head.sub th,tr.head.sub td{background:#dfe8f3;color:#1d1d1f;font-size:13px}
+tr.plan th,tr.sale th,tr.ad th{font-weight:700}tr.plan td{color:#48484a}tr.sale td{font-weight:700}tr.ad td{font-weight:700;color:#0b57a4}
+tr.sale th,tr.sale td{background:#fffbe9}tr.ad th,tr.ad td{background:#eff6fe}
+tr.ach th,tr.adr th,tr.sg th,tr.ag th{padding-left:22px;color:#48484a}
+tr.md th,tr.gap th{padding-left:34px;color:#48484a}tr.gap th,tr.gap td{color:#b3261e;font-weight:600;background:#fff5f4}
+tr.p1 th,tr.p2 th,tr.p3 th,tr.p1 td,tr.p2 td,tr.p3 td{color:#6e6e73;background:#fafafa}tr.p1 th,tr.p1 td{border-top:1px solid #d9d9de}
+.up{color:#1f8a4c}.dn{color:#c62828}.bud{font-style:italic;color:#8a6d00!important}.x{display:none}
+button.t{font:inherit;font-size:12px;border:0;background:none;color:#0066cc;cursor:pointer;padding:0 0 0 8px}tr.head button.t{color:#fff;text-decoration:underline}
+</style>"""
+
+
+def _kpi_html(rows, live, unit, ads, cum):
+    import html as H
+    kids = {r["par"] for r in rows if r["par"]}
+    heads = ["연간", f"누계<br><small>1~{cum}월</small>" if cum else "누계"] + [f"{m}월" + ("<br><small>진행 중</small>" if m == live else "") for m in range(1, 13)]
+    out = [_KPI_CSS, '<div class="bar"><button id="o">모두 펼치기</button><button id="c">모두 접기</button>',
+           f'<span class="u">금액: {unit} / 부가세 포함</span></div><div class="w"><table><thead><tr><th>지표</th>',
+           "".join(f'<th class="{"c1" if i == 0 else "c2" if i == 1 else ""}">{h}</th>' for i, h in enumerate(heads)), "</tr></thead><tbody>"]
+    for r in rows:
+        par, name = r["par"], H.escape(r["n"])
+        cl = r["k"] + (" all" if r["b"] == "all" else "") + (" sub" if r["k"] == "head" and par else "") + (f" x g_{H.escape(par)}" if par else "")
+        btn = ""
+        if r["k"] == "head" and f"{r['b']}-st" in kids:
+            btn = f'<button class="t" data-g="{H.escape(r["b"])}-st" data-n="매장별">매장별 보기</button>'
+        if r["k"] == "ad" and not par and f"{r['b']}-md" in kids:
+            btn = f'<button class="t" data-g="{H.escape(r["b"])}-md" data-n="{"매체별" if r["b"] in ("own", "nv") else "매장별"}">{"매체별" if r["b"] in ("own", "nv") else "매장별"} 보기</button>'
+        out.append(f'<tr class="{cl}"><th scope="row">{name}{btn}</th>')
+        if r["k"] == "head":
+            out.append('<td colspan="14"></td>')
+        for i, v in enumerate(r["v"]):
+            c = ["c1"] if i == 0 else ["c2"] if i == 1 else []
+            if r["t"] == "g" and v:
+                c.append("up" if v > 0 else "dn")
+            if r["k"] in ("ad", "md") and i > 1 and ads.get(i - 1, {}).get("bud") and v:
+                c.append("bud")
+            star = "*" if r["b"] in ("own", "nv") and r["k"] == "ad" and i > 1 and v is not None and ads.get(i - 1, {}).get("lack") else ""
+            out.append(f'<td class="{" ".join(c)}">{_kpi_cell(v, r["t"], unit)}{star}</td>')
+        out.append("</tr>")
+    out.append("""</tbody></table></div><script>
+const B=[...document.querySelectorAll('button.t')];
+const set=(b,on)=>{b.dataset.on=on?1:'';b.textContent=b.dataset.n+(on?' 접기':' 보기');b.setAttribute('aria-expanded',on);
+document.querySelectorAll('tr.x,tr[data-x]').forEach(r=>{if(r.classList.contains('g_'+b.dataset.g)){r.dataset.x=1;r.classList.toggle('x',!on)}})};
+B.forEach(b=>{b.setAttribute('aria-expanded',false);b.onclick=()=>set(b,!b.dataset.on)});
+document.getElementById('o').onclick=()=>B.forEach(b=>set(b,true));document.getElementById('c').onclick=()=>B.forEach(b=>set(b,false));
+</script>""")
+    return "".join(out)
+
+
+def _kpi_excel(rows, year, live, unit, cum):
+    """화면과 같은 표를 엑셀로(숫자는 계산할 수 있는 값으로). 접는 줄은 엑셀의 묶기 기능으로 접어 둔다."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    wb = Workbook()
+    ws = wb.active
+    ws.title = f"{year}년 기본지표"
+    font, thin, fill = "맑은 고딕", Side(style="thin", color="D9D9D9"), lambda c: PatternFill("solid", fgColor=c)
+    ws["A1"] = f"{year}년 매출·광고비 기본 지표"
+    ws["A1"].font = Font(name=font, bold=True, size=14)
+    ws["A2"] = f"금액: {unit}, 부가세 포함. 누계는 {f'1~{cum}월' if cum else '아직 없음'}" + (f", {live}월은 진행 중" if live else "")
+    ws["A2"].font = Font(name=font, size=9, color="6E6E73")
+    for j, h in enumerate(["지표", "연간", "누계"] + [f"{m}월" for m in range(1, 13)], 1):
+        c = ws.cell(4, j, h)
+        c.font, c.fill, c.alignment = Font(name=font, bold=True, size=10), fill("EBEBEF"), Alignment(horizontal="center")
+        ws.column_dimensions[c.column_letter].width = 30 if j == 1 else 13 if j < 4 else 11
+    ws.sheet_properties.outlinePr.summaryBelow = False
+    nf = {"m": "#,##0", "a": "#,##0" if unit == "천원" else "#,##0.0", "p": "0.0%", "g": "+0.0%;[Red]-0.0%;0.0%"}
+    for i, r in enumerate(rows, 5):
+        head, sub = r["k"] == "head", bool(r["par"])
+        bg = ("DFE8F3" if sub else "111111" if r["b"] == "all" else "1F3A5F") if head else {"sale": "FFFBE9", "ad": "EFF6FE", "gap": "FFF5F4", "p1": "FAFAFA", "p2": "FAFAFA", "p3": "FAFAFA"}.get(r["k"])
+        for j in range(1, 16):
+            v = r["n"] if j == 1 else r["v"][j - 2] if r["v"] else None
+            if j > 1 and v is not None and r["t"] in "ma":
+                v = v / (1e3 if unit == "천원" else 1e6)
+            c = ws.cell(i, j, v)
+            c.font = Font(name=font, size=10, bold=head or r["k"] in ("plan", "sale", "ad", "gap") and (j == 1 or r["k"] != "plan"),
+                          color="FFFFFF" if head and not sub else "B3261E" if r["k"] == "gap" else "6E6E73" if r["k"] in ("p1", "p2", "p3") else "1D1D1F")
+            if bg:
+                c.fill = fill(bg)
+            c.border = Border(bottom=thin, right=Side(style="medium", color="8E8E93") if j == 3 else None)
+            if j == 1:
+                c.alignment = Alignment(indent={"ach": 1, "adr": 1, "sg": 1, "ag": 1, "md": 2, "gap": 2}.get(r["k"], 0))
+            elif r["t"]:
+                c.number_format = nf[r["t"]]
+        if sub:
+            ws.row_dimensions[i].outlineLevel, ws.row_dimensions[i].hidden = 1, True
+    ws.freeze_panes = "B5"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _kpi_alias_edit(names):
+    """팀장 전용: 전표의 단어를 매장에 연결한다."""
+    import json
+    with st.expander("🔗 전표에서 매장 찾기 단어 (팀장 전용)"):
+        st.caption("매장을 못 찾은 전표가 있으면 전표에 적힌 단어와 매장코드를 여기에 넣고 회계 파일을 다시 올려 주세요. 여러 매장에 걸친 광고는 매장코드에 \"공용\"이라고 넣어요.")
+        with st.form("kpi_alias_f", border=False):
+            tab = st.data_editor(pd.DataFrame(_ga_alias(), columns=["전표에 있는 단어", "매장코드"], dtype="object"), num_rows="dynamic", hide_index=True,
+                                 use_container_width=True, key="kpi_alias")
+            if st.form_submit_button("단어 저장"):
+                got = [(str(a).strip(), str(c).strip().upper()) for a, c in tab.itertuples(index=False) if a and c and a == a and c == c and str(a).strip()]
+                bad = sorted({c for _, c in got} - set(names) - {"공용"})
+                if not _pnl_is_lead(_pnl_get("data")):
+                    st.error("팀장만 바꿀 수 있어요.")
+                elif bad:
+                    st.error(f"ERP에 없는 매장코드예요: {', '.join(bad)}")
+                else:
+                    _pnl_put(_KPI_ALIAS_KEY, json.dumps(got, ensure_ascii=False))
+                    st.success("저장했어요. 회계 파일을 다시 올리면 적용돼요.")
+
+
+def render_kpi(df):
+    """📑 매출·광고비 기본 지표 보기."""
+    st.subheader(MENU_KPI)
+    if df.empty or "_판매일" not in df.columns or "매장코드" not in df.columns:
+        st.info("매출 데이터를 먼저 올려 주세요.")
+        return
+    try:
+        _pnl_ensure_table()
+        recs = _mon_load()
+        mine, lead = _mon_units_of_me()
+    except Exception as ex:
+        st.error("광고비 자료를 불러오지 못했어요. 새로고침해도 같으면 아래 내용을 관리자에게 전달해 주세요.")
+        st.caption(type(ex).__name__)
+        return
+    box = st.container()
+    if st.session_state.get("mon_flash"):
+        box.success(st.session_state.pop("mon_flash"))
+    sales, same = _kpi_sales_of(df)
+    last, names = df["_판매일"].max(), _kpi_names(sales)
+    years = sorted({int(y) for y in sales["y"]}, reverse=True)
+    st.session_state.setdefault("kpi_nvmerge", True)
+    c1, c0, c2, c3 = st.columns([1, 1, 1.4, 2], vertical_alignment="bottom")
+    year = c1.selectbox("연도", years, format_func=lambda y: f"{y}년", key="kpi_year")
+    unit = c2.radio("금액 단위", ["백만원", "천원"], horizontal=True, key="kpi_unit")
+    merges = _store_merge_checkboxes(st.columns(3), "kpi", "외부 매장별 줄과 네이버 매장별 줄")
+    plan, plan_note = _kpi_plan(year, last.year, lead)
+    ads, ads_py = _kpi_ads(recs, year), _kpi_ads(recs, year - 1)
+    done = _kpi_shut(year, last)
+    ready = [m for m in range(1, done + 1) if all(k in ads and ads[k]["rows"] is not None and not ads[k]["lack"] for k in range(1, m + 1))]
+    cum = c0.selectbox("누계 기준", range(1, done + 1), index=(ready[-1] if ready else done) - 1, format_func=lambda m: f"1~{m}월", key=f"kpi_cum_{year}_{ready[-1] if ready else 0}",
+                       help="모든 지표의 누계를 같은 기간으로 더해요. 처음에는 광고비까지 채워진 마지막 달로 맞춰져요.") if done else 0
+    rows, live = _kpi_build(year, sales, same, plan, ads, ads_py, names, last, merges, cum)
+    c3.download_button("⬇ 이 표 엑셀로 받기", _kpi_excel(rows, year, live, unit, cum), file_name=f"매출광고비_기본지표_{year}.xlsx", mime=XLSX_MIME, key="kpi_xls")
+    _store_merge_note(*merges)
+    miss = [f"{m}월" for m in range(1, done + 1) if m not in ads]
+    part = [f"{m}월" for m in range(1, done + 1) if m in ads and ads[m]["rows"] is None]
+    if miss:
+        st.warning(f"{year}년 {', '.join(miss)}은 광고비 자료가 없어요. 아래 '자료 올리기'에서 넣으면 채워져요.")
+    if part:
+        st.warning(f"{year}년 {', '.join(part)}은 회계 총액만 있고 매장별 광고비가 없어요. 회계 파일을 이 화면에서 한 번 다시 올리면 매장별로 나눠요.")
+    if not plan:
+        st.info(f"{year}년 사업계획이 ERP에 없어서 비워 뒀어요.")
+    if any(r["b"] == "etc" for r in rows):
+        etc = [names.get(c, c) for c in sorted({r["b"][4:] for r in rows if r["b"].startswith("etc-")})]
+        st.caption(f"매장 기준정보의 유통성격이 직입점이나 벤더가 아닌 매장: {', '.join(etc)}. 유통성격을 채우면 직입점이나 벤더로 들어가요.")
+    components.html(_kpi_html(rows, live, unit, ads, cum), height=780)
+    tx = ["매출은 ERP 매출 전체예요.", "직입점과 벤더는 매장 기준정보의 유통성격으로 나눠요.",
+          "광고비 총액은 회계의 광고선전비에 부가세를 더한 값이고, 회계 자료가 없는 달은 양식으로 올린 금액의 합계예요."]
+    if any(r["k"] == "gap" for r in rows):
+        tx.append("부족한 차액은 회계 총액에서 매장별 합계를 뺀 금액이에요.")
+    if live:
+        tx.append(f"{live}월은 {last.day}일까지의 매출이고, 전년비도 전년 같은 날짜까지와 비교해요.")
+    if any(x["lack"] and x["rows"] is not None for x in ads.values()):
+        tx.append("별표(*)는 매장을 나누지 못한 광고비가 빠져 실제보다 적은 값이에요. 그 달의 광고비 비율은 비워 뒀고, 양식으로 나누면 채워져요.")
+    if any(x["bud"] for x in ads.values()):
+        tx.append("기울어진 광고비는 실제금액이 없어 예산으로 계산한 값이 섞여 있어요.")
+    st.caption(" ".join(tx + ([plan_note] if plan_note else [])))
+
+    st.markdown("##### 자료 올리기")
+    st.caption("매출과 사업계획은 ERP에서 자동으로 가져와요. 회계 파일을 올리면 광고비 총액이 채워져요. 외부몰의 매장별 광고비와, 메타나 네이버 GFA처럼 자사몰과 네이버가 함께 쓰는 매체는 회계에 매장 구분이 없어서 양식으로 넣어 주세요.")
+    stat = pd.DataFrame([{"자료": "광고비 총액", **{f"{m}월": "회계" if m in ads and ads[m]["gl"] else "양식" if m in ads else "" for m in range(1, 13)}},
+                         {"자료": "매장별 광고비", **{f"{m}월": ads[m]["src"] if m in ads else "" for m in range(1, 13)}}])
+    st.dataframe(stat, hide_index=True, use_container_width=True)
+    t1, t2 = st.tabs(["① 회계 파일 올리기 (매월)", "② 매장별 광고비 양식 받기·올리기 (매월)"])
+    with t1:
+        st.caption("'월 자료 등록' 메뉴와 같은 자료예요. 어느 쪽에서 올려도 손익·BEP 화면과 이 화면에 함께 반영돼요.")
+        if "gl" in mine:
+            _gl_upload_box(recs)
+        else:
+            st.info("회계 파일은 팀장님이나 지정된 담당자만 올릴 수 있어요.")
+        if lead:
+            _kpi_alias_edit(names)
+    with t2:
+        now = now_kst()
+        yms = [f"{y}-{m:02d}" for y in range(now.year, 2024, -1) for m in range(12, 0, -1) if (y, m) <= (now.year, now.month)]
+        a, b = st.columns([1, 3], vertical_alignment="bottom")
+        ym = a.selectbox("연월", yms, index=min(1, len(yms) - 1) if now.day < 20 else 0, key="kpi_ym")
+        b.download_button(f"⬇ {ym} 광고비 양식 받기", _mon_book(recs, ym, ("ad",)), file_name=f"광고비_{ym}.xlsx", mime=XLSX_MIME, key="kpi_form")
+        st.caption("노란 칸의 실제금액만 채우면 돼요. 부가세와 마크업을 더한 금액이에요. 회계 파일을 먼저 올리면 직접 넣어야 할 줄만 담겨요. 새 외부 매장은 줄을 추가하면 돼요. 이미 올린 달을 고르면 올린 값이 담겨 있어요.")
+        if "ad" in mine:
+            _mon_upload_box(recs, mine)
+        else:
+            st.info("광고비 양식은 팀장님이나 지정된 담당자만 올릴 수 있어요.")
 
 
 # ==============================================================================
@@ -19378,6 +19973,8 @@ def _render_menu(menu, df):
         render_ad_sim()
     elif menu == MENU_OVX:
         render_own_vs_ext(df)
+    elif menu == MENU_KPI:   # 항목89
+        render_kpi(df)
     else:
         render_dashboard(df)
 
