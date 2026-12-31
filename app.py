@@ -163,6 +163,23 @@ def year_age_series(sale_year, product_year):
     return out.where(sy.notna() & py.notna(), None)
 
 
+# ── 연차 기준 2종 (항목90 · 261231 중태님 확정) ───────────────────────────────
+#   · 연도기준 = 판매연도 − 상품년도. 모든 시즌이 1월 1일에 한 살씩 올라간다(기존 '연차' 컬럼, 기본값).
+#   · 회계기준 = 실제 판매 시점을 고려. 가을·겨울(C·D)은 7월 1일, 그 밖(Z·A·B·E)은 1월 1일에 올라간다.
+#     → C·D의 1~6월 판매분은 연도기준보다 1 작다. 예) 25년 겨울 상품: 26년 1~6월 신상, 7월부터 1년차
+#   판매일 기준이라 6·7월에 걸친 조회에서는 같은 품번이 두 연차로 나뉠 수 있다(의도한 동작).
+AGE_CAL, AGE_FISCAL = "연도기준", "회계기준"
+AGE_FISCAL_COL = "_연차회계"          # load_db가 만드는 회계기준 연차 컬럼(category)
+_AGE_FW_SEASONS = ("가을", "겨울")
+
+
+def fiscal_age_series(sale_date, product_year, season):
+    """거래줄별 회계기준 연차 라벨. sale_date=판매일(datetime), season=시즌명."""
+    d = pd.to_datetime(sale_date, errors="coerce")
+    late = season.astype(str).str.strip().isin(_AGE_FW_SEASONS).to_numpy() & (d.dt.month <= 6).to_numpy()
+    return year_age_series(d.dt.year - late.astype("int8"), product_year)
+
+
 def _make_columns_unique(cols):
     seen, out = {}, []
     for c in cols:
@@ -551,6 +568,8 @@ def load_db():
         df["아이템그룹"] = df["아이템"].astype(str).str.strip().str.upper().map(get_itemgroup_map()).fillna("기타")
     if "판매연도" in df.columns and "연도" in df.columns:
         df["연차"] = year_age_series(df["판매연도"], df["연도"])
+    if {"_판매일", "연도", "시즌명"} <= set(df.columns):   # 항목90: 회계기준 연차(화면에서 고르면 '연차' 대신 쓰임)
+        df[AGE_FISCAL_COL] = fiscal_age_series(df["_판매일"], df["연도"], df["시즌명"]).astype("category")
     _PERF_STATE["load_count"] += 1
     _PERF_STATE["last_load_ms"] = int((time.perf_counter() - _t_ld) * 1000)
     _mem_trim()   # 261224: 읽는 동안 잠깐 쓴 메모리를 바로 반납
@@ -1291,6 +1310,10 @@ MOCK_MENUS = {MENU_MK_PNL: "pnl", MENU_MK_EFF: "eff", MENU_MK_BUD: "bud", MENU_M
 MENUS = [MENU_DASH, MENU_WORK, MENU_PNL, MENU_KPI, MENU_MON, *MOCK_MENUS, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY,
          MENU_INV, MENU_TRND, MENU_RTN, MENU_SET, MENU_PRICE, MENU_ADSIM, MENU_OVX]
 
+# 항목90(261231): 매출 DB의 '연차'를 쓰는 메뉴 — 화면 위에 연차 기준(연도/회계) 버튼이 나온다.
+#   손익·BEP 시뮬레이터(표 바로 위 버튼)와 최저가 관리(기간 행사 상품 조회)는 각 화면 안에서 따로 처리한다.
+AGE_MENUS = (MENU_DASH, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_OVX)
+
 # 사이드바 메뉴 3개 카테고리 구분 (2026-08-20, 중태님 확정 이미지 기준)
 #   대시보드는 최상단 단독 → 📁 Analysis / 📁 노가다 금지 / 📁 궁금한 것
 #   그룹별 radio 1개씩 두고, 선택은 세션 "nav_menu" 한 곳에만 보관(디스패치 로직은 기존 그대로).
@@ -1527,7 +1550,7 @@ def perf_table(cur, prev, dim, order_list, title, key, extra=None, season_rows=F
         h2.download_button("⬇ 엑셀", yoy_excel_bytes(D, title[:28], first_block_cols=nblk,
                                                       extra_row_labels=_extra_lbls,
                                                       extra_row_fill=_row_fill_xl),
-                           file_name=f"{_safe_name(title)[:24]}.xlsx",
+                           file_name=f"{_safe_name(title)[:24]}{_age_sfx()}.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            key=f"dl_{key}", use_container_width=True)
     sty = style_yoy(D)
@@ -1605,6 +1628,55 @@ def date_range_input(label, value, min_value=None, max_value=None, key=None, hin
         st.caption(f"⚠️ {label} 시작일({s_val})이 종료일({e_val})보다 늦어서, 두 날짜를 서로 바꿔서 조회했어요.")
         s_val, e_val = e_val, s_val
     return (s_val, e_val)
+
+
+# ── 항목90(261231): 연차 기준 선택(연도기준/회계기준) — 연차가 나오는 메뉴 공용 ──
+_AGE_FILTER_KEYS = ("fs_a", "bst_age", "cb_age", "cm_age", "cm_tr_age", "dl_fa", "wk_fa", "cvx_age")
+
+
+def _age_basis_pick(menu):
+    """메뉴 위에 연차 기준 버튼을 그리고 고른 값을 돌려준다. 메뉴마다 따로 기억하고 처음 값은 연도기준."""
+    saved = st.session_state.setdefault("_age_basis", {})
+    key = f"age_basis|{menu}"
+    if key not in st.session_state:
+        st.session_state[key] = saved.get(menu, AGE_CAL)
+
+    def _changed():
+        st.session_state.pop("cm_tr_res", None)   # 복종별 추세는 계산 결과를 보관하므로 옛 기준 결과를 지운다
+
+    v = st.radio("연차 기준", [AGE_CAL, AGE_FISCAL], horizontal=True, key=key, on_change=_changed,
+                 help="연도기준: 모든 시즌이 1월 1일에 한 살씩 올라가요. "
+                      "회계기준: 가을·겨울(C·D) 상품은 7월 1일, 나머지 시즌은 1월 1일에 올라가요. "
+                      "판매일로 구분하기 때문에 조회기간이 6월과 7월에 걸치면 같은 품번이 두 연차로 나뉠 수 있어요.")
+    saved[menu] = v
+    st.session_state["_age_basis_now"] = v
+    if v == AGE_FISCAL:
+        st.caption("📌 **회계기준 연차** 적용 중. 가을·겨울(C·D) 상품은 7월 1일, 나머지 시즌은 1월 1일에 연차가 올라가요. "
+                   "예: 25년 겨울 상품은 26년 6월까지 신상, 7월부터 1년차")
+    return v
+
+
+def _age_is_fiscal():
+    return st.session_state.get("_age_basis_now") == AGE_FISCAL
+
+
+def _age_sfx():
+    """엑셀 파일명 꼬리표 — 회계기준으로 받은 파일을 구분한다(연도기준은 예전 이름 그대로)."""
+    return "_회계기준연차" if _age_is_fiscal() else ""
+
+
+def _age_apply(df, basis):
+    """회계기준이면 '연차'를 회계기준 값으로 바꾼 얕은 사본. 공유 객체인 원본 df는 고치지 않는다."""
+    if basis == AGE_FISCAL and AGE_FISCAL_COL in df.columns:
+        lab = df[AGE_FISCAL_COL].astype(object)
+        df = df.copy(deep=False)
+        df["연차"] = lab.where(lab.notna(), None)
+    have = set(df["연차"].dropna().unique()) if "연차" in df.columns else set()
+    for k in _AGE_FILTER_KEYS:   # 기준을 바꿔 사라진 연차가 필터에 남아 있으면 뺀다(위젯 오류 방지)
+        cur = st.session_state.get(k)
+        if cur and any(x not in have for x in cur):
+            st.session_state[k] = [x for x in cur if x in have]
+    return df
 
 
 def _need_search(flag_key, submitted):
@@ -3413,7 +3485,7 @@ def _render_store_best(cur, cur_y, s, e, y_start, flt_txt=None, picks=None, selp
             f.insert(0, "매장", name)
         _xl.append(f)
     h2.download_button("⬇ 엑셀(전체)", table_excel_bytes(pd.concat(_xl), "매장별 BEST 상품"),
-                       file_name=f"매장별BEST상품_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
+                       file_name=f"매장별BEST상품_{s.date()}_{e.date()}{_age_sfx()}.xlsx", mime=XLSX_MIME,
                        key="cb_best_dl", use_container_width=True)
     # 항목57: 자사몰 썸네일(화면 전용 — 엑셀엔 이미지 없음). 여러 매장 품번을 한 번에 조회
     try:
@@ -4603,7 +4675,7 @@ def render_category_mix(df):
     h2.download_button("⬇ 엑셀", _catmix_excel_bytes(disp, sd_label, amt_cols, pct_cols, _num1,
                                                        sheet=f"복종별판매비중_{level}_{metric}",
                                                        mgr_labels=_mgr_vis, n_meta=n_meta),
-                       file_name=f"복종별판매비중_{level}_{metric}_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
+                       file_name=f"복종별판매비중_{level}_{metric}_{s.date()}_{e.date()}{_age_sfx()}.xlsx", mime=XLSX_MIME,
                        key="cm_dl", use_container_width=True)
     # [수정8, 2026-08-09] 매장별 가이드(시트3 v2 이관) — 표1과 같은 조회조건(shown/piv/store_tot)을
     # 그대로 재사용해 강점/약점·전사평균·비교매장·기회금액·코칭멘트를 엑셀로 내려받음(화면 표는 없음).
@@ -4611,7 +4683,7 @@ def render_category_mix(df):
     if not _qty:
         h2g.download_button("⬇ 매장별 가이드", _catmix_guide_excel_bytes(shown, piv, store_tot, cats,
                                                                          sheet=f"매장별가이드_{level}"),
-                           file_name=f"매장별가이드_{level}_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
+                           file_name=f"매장별가이드_{level}_{s.date()}_{e.date()}{_age_sfx()}.xlsx", mime=XLSX_MIME,
                            key="cm_guide_dl", use_container_width=True)
     else:
         h2g.caption("매장별 가이드는 판매금액 기준에서 내려받을 수 있어요.")
@@ -4750,7 +4822,7 @@ def render_category_mix(df):
         "⬇ 엑셀",
         _catmix_yoy_excel_bytes(disp2, sign2, gt_labels2, sd_labels2, mgr_labels2, amt_cols, pct_cols,
                                  sheet=f"복종비중YoY_{level}_{metric}", n_meta=n_meta),
-        file_name=f"{'매장별' if _hide_mgr else '담당별'}_전년대비_복종비중변화_{level}_{metric}_{s.date()}_{e.date()}.xlsx", mime=XLSX_MIME,
+        file_name=f"{'매장별' if _hide_mgr else '담당별'}_전년대비_복종비중변화_{level}_{metric}_{s.date()}_{e.date()}{_age_sfx()}.xlsx", mime=XLSX_MIME,
         key="cm_yoy_dl", use_container_width=True)
     sty2 = _catmix_yoy_style(disp2, sign2, gt_labels2, sd_labels2, mgr_labels2, amt_cols, pct_cols,
                               n_meta=n_meta)
@@ -5352,6 +5424,8 @@ def inject_plan(by, idx, master):
     cum = _plan_cum(load_plan(), master)
     for key in idx:
         p = _plan_for(key, cum)
+        if _age_is_fiscal() and key[2] != "합계":   # 항목90: 연차별 목표는 연도기준이라 회계기준 실적과 비교 불가
+            p = None
         r = by.get(key)
         if r is None:
             continue
@@ -5459,6 +5533,7 @@ def _wk_xl_cond(m_start, asof, dmax, mon_label, brands, ages, seasons):
     if asof > pd.Timestamp(dmax):
         out.append(("매출 업로드", f"{pd.Timestamp(dmax).date()}까지 (올해 실적은 이 날짜까지 집계)"))
     out.append(("상단 필터", f"브랜드: {_t(brands)} / 연차: {_t(ages)} / 시즌: {_t(seasons)}"))
+    out.append(("연차 기준", AGE_FISCAL if _age_is_fiscal() else AGE_CAL))   # 항목90
     return out
 
 
@@ -6171,7 +6246,7 @@ def _wk_pn_popup(sub, title, caption, key_prefix, on_dismiss=None):
             det_all, _ = _wk_pn_top_detail(sub, top_n=3, limit=None)
             xls = _wk_pn_fmt_table(det_all, top_n=3, total_row=tot)
             h2.download_button("⬇ 엑셀(전체)", table_excel_bytes(xls, "품번별 상세", first_block_cols=6),
-                               file_name=f"{_safe_name(title)}_품번별상세.xlsx", mime=XLSX_MIME,
+                               file_name=f"{_safe_name(title)}_품번별상세{_age_sfx()}.xlsx", mime=XLSX_MIME,
                                key=f"{key_prefix}_dl", use_container_width=True)
             sty = block_border(disp.style.set_properties(**{"text-align": "right"}), 6)   # 룰12: 경계선
             render_styled_table(sty)   # 룰6: 첫 행(=합계) 노란 강조 — 다른 표들과 동일한 의미로 맞춤
@@ -6447,7 +6522,7 @@ def render_weekly_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, py, s
                               ("정렬", _sort_txt)])   # 항목86
     d2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"{label} 매장별", cond=_cond,
                                                   first_block_cols=len(mcols) if (use_m and use_y) else None),
-                       file_name=f"{_safe_name(label)}_매장별상세.xlsx", mime=XLSX_MIME,
+                       file_name=f"{_safe_name(label)}_매장별상세{_age_sfx()}.xlsx", mime=XLSX_MIME,
                        key=f"wk_dl_drill_{label}", use_container_width=True)
     render_styled_table(sty)
     if _sort_on:   # 항목87: 제목 클릭이 눌러 주는 숨은 버튼
@@ -6558,7 +6633,7 @@ def render_weekly_item_drilldown(cur_m, prev_m, cur_y, prev_y, label, mask, cy, 
     _cond = _wk_xl_cond_full(xl_cond, "아이템그룹별 상세", period, mon_label, [("상세 조건", label)])   # 항목86
     i2.download_button("⬇ 엑셀", table_excel_bytes(disp, f"{label} 아이템", cond=_cond,
                                                   first_block_cols=_nm if (_nm and _ny) else None),
-                       file_name=f"{_safe_name(label)}_아이템그룹별상세.xlsx", mime=XLSX_MIME,
+                       file_name=f"{_safe_name(label)}_아이템그룹별상세{_age_sfx()}.xlsx", mime=XLSX_MIME,
                        key=f"wk_dl_item_{label}", use_container_width=True)
     render_styled_table(sty)
     if not click_ns:
@@ -6865,13 +6940,15 @@ def render_weekly_report(df):
     # 값을 채워 내려받는 방식. 룰11(일반 엑셀 버튼)의 예외이므로 절대 일반 방식으로 바꾸지 말 것.
     xls_bytes = weekly_excel_bytes(rows, bm, by, asof, cy, py, m_start=m_start)
     _wk_fn = (f"주간보고_{m_start.date()}_{asof.date()}.xlsx" if mon_label == WK_RANGE
-              else f"주간보고_{asof.date()}.xlsx")   # 항목29: 복수의 달 조회는 파일명에 기간 표기
+              else f"주간보고_{asof.date()}.xlsx").replace(".xlsx", _age_sfx() + ".xlsx")   # 항목29: 복수의 달 조회는 파일명에 기간 표기
     h2.download_button("⬇ 엑셀", xls_bytes, file_name=_wk_fn,
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        key="wk_dl", use_container_width=True)
     render_styled_table(sty)   # 룰3·4 + 헤더검정 + G.TOTAL 노란강조
     st.caption("※ 유통별 5개는 주요 채널만 (직영몰·특수채널·K2K이관 등은 G.TOTAL엔 포함, 유통 행엔 미표기). "
-               "S/D/L 신상=신상+내년신상, 4년차↑는 합계엔 포함되나 별도 행 없음. 사업계획·진도율은 목표 입력 후 채워짐.")
+               "S/D/L 신상=신상+내년신상, 4년차↑는 합계엔 포함되나 별도 행 없음. 사업계획·진도율은 목표 입력 후 채워짐."
+               + (" 연차별 사업계획은 연도기준으로 짠 목표라 회계기준에서는 신상·1~3년차 줄의 사업계획·진도율을 '–'로 비워요."
+                  if _age_is_fiscal() else ""))
 
     st.divider()
     render_weekly_category_drilldown(cur_m, prev_m, cur_y, prev_y, cy, py,
@@ -7393,7 +7470,7 @@ def _dl_render_body(fd, start, end, basis, dmin, dmax, cum_label, filter_txt=Non
     h1, h2 = st.columns([5, 1])
     h1.markdown(f"**{table_title} · {start.date()} → {end.date()}** ({N}일 · {basis})" + _NOTE_FLOAT,
                 unsafe_allow_html=True)
-    _fn = f"{file_prefix}_{basis}_{start.date()}_{end.date()}.xlsx"
+    _fn = f"{file_prefix}_{basis}_{start.date()}_{end.date()}{_age_sfx()}.xlsx"
     h2.download_button("⬇ 엑셀", _dl_excel_bytes(disp, "일별 매출 추세", starts),
                        file_name=_fn, mime=XLSX_MIME, key=f"{key_prefix}_xls", use_container_width=True)
     render_styled_table(sty)
@@ -12687,8 +12764,12 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
             qv = _pm_decorate(ledger)
             qv["상태"] = [_pm_status(s_, e_, today_iso)
                         for s_, e_ in zip(qv["행사시작"], qv["행사종료"])]
-            qv["_연차"] = year_age_series(pd.to_datetime(qv["행사시작"], errors="coerce").dt.year,
-                                          pd.to_numeric(qv["_연도"], errors="coerce"))
+            _q_start = pd.to_datetime(qv["행사시작"], errors="coerce")
+            _q_year = pd.to_numeric(qv["_연도"], errors="coerce")
+            if _age_basis_pick(MENU_PRICE) == AGE_FISCAL:   # 항목90: 행사 시작일 기준 회계 연차
+                qv["_연차"] = fiscal_age_series(_q_start, _q_year, qv["_시즌"])
+            else:
+                qv["_연차"] = year_age_series(_q_start.dt.year, _q_year)
             qv["_연차"] = qv["_연차"].fillna("기타").astype(str)
             qv["_담당"] = qv["매장코드"].astype(str).str.strip().map(_mgr_d).fillna("").astype(str)
             qv.loc[qv["_담당"].str.strip().isin(["", "nan", "None"]), "_담당"] = "(미지정)"
@@ -12697,6 +12778,8 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
                 v = sorted({str(x).strip() for x in qv[col].dropna()} - {"", "nan", "None"}, key=key)
                 return v
 
+            if st.session_state.get("pm_q_age"):   # 항목90: 기준을 바꿔 사라진 연차는 필터에서 뺀다
+                st.session_state["pm_q_age"] = [x for x in st.session_state["pm_q_age"] if x in set(qv["_연차"])]
             _q_min = pd.to_datetime(qv["행사시작"], errors="coerce").min()
             _q_def_from = _q_min.date() if pd.notna(_q_min) else today - timedelta(days=90)
             q1, q2 = st.columns(2)
@@ -12750,7 +12833,7 @@ div[data-testid="stTabs"] [role="tabpanel"] [data-testid="stCaptionContainer"]{l
                          "최초가", "행사가", "쿠폰율", "쿠폰적용가", "실질판매가", "등록자", "등록시각"])
             b6.download_button("⬇ 엑셀", styled_excel_bytes(disp_q.set_index("상태"), "기간 행사 상품",
                                                   first_row_total=False),
-                               file_name=f"기간행사상품_{cnd['from']}_{cnd['to']}.xlsx",
+                               file_name=f"기간행사상품_{cnd['from']}_{cnd['to']}{_age_sfx()}.xlsx",
                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                use_container_width=True, key="pm_q_xl", disabled=disp_q.empty)
             _flt = [f"{nm}: {'·'.join(map(str, cnd[k]))}" for nm, k in
@@ -13967,6 +14050,7 @@ def render_own_vs_ext(df):
                                                    for k in range(1, 5)))
     else:
         val_txt = " · 평가감 미적용(원가 100%)"
+    val_txt += f" · 연차 **{AGE_FISCAL if _age_is_fiscal() else AGE_CAL}**"   # 항목90
 
     flt = [f"{nm}: {'·'.join(map(str, v))}" for nm, v in
            (("브랜드", selb), ("아이템", seli), ("연차", sela), ("시즌", sels)) if v]
@@ -14017,7 +14101,7 @@ def render_own_vs_ext(df):
                 + "<span style='float:right;color:#888;font-weight:400;font-size:0.78rem;'>[금액: 원 / VAT+]</span>",
                 unsafe_allow_html=True)
     t2.download_button("⬇ 엑셀", cvx_excel_bytes(disp, shown, "자사몰VS외부몰" + ("_평가감" if use_val else "")),
-                       file_name=f"자사몰VS외부몰판매_{s.date()}_{e.date()}.xlsx",
+                       file_name=f"자사몰VS외부몰판매_{s.date()}_{e.date()}{_age_sfx()}.xlsx",
                        mime=XLSX_MIME, key="cvx_xls", use_container_width=True)
     css = cvx_style_matrix(shown)
     sty = disp.style.apply(lambda _x: css, axis=None)
@@ -14048,7 +14132,9 @@ def render_own_vs_ext(df):
             "- **TOTAL&중카테고리 요약**: TOTAL 아래에 아이템 마스터의 중카테고리(마스터 표기 그대로) 기준 요약을 붙여요. "
             "마스터에 없는 아이템 코드는 '미분류'로 모아요.\n"
             "- **TOTAL&연차별 요약**: TOTAL 아래에 신상+내년신상 / 1년차 / 2년차 / 3년차 / 4년차 / 5년차 이상 순으로 요약해요"
-            "(연차 = 판매연도 − 상품년도, 판매가 없는 연차 줄은 생략).\n"
+            "(판매가 없는 연차 줄은 생략).\n"
+            "- **연차 기준**: 연도기준은 판매연도 − 상품년도예요. 회계기준은 가을·겨울(C·D) 상품만 7월 1일에 연차가 올라가요. "
+            "평가감도 화면 위에서 고른 기준의 연차로 계산해요.\n"
             "- **평가감 적용**: 원가 × (1 − 해당 연차까지의 평가감 누적). 예) 40/30/30이면 1년차 원가 60% · 2년차 30% · 3년차 0%. "
             "신상·내년신상은 원가 100%, 5년차 이상은 4년차까지의 누적을 그대로 써요. 누적은 100%를 넘을 수 없어요(원가 0원 미만 없음).\n"
             "- 인건비·물류비·반품비 같은 다른 비용은 넣지 않았어요.")
@@ -17684,12 +17770,12 @@ _PNL_AGE_RATE_OFF = {"내년신상": 1.0, "신상": 1.0, "1년차": 0.9, "2년�
 _PNL_AGE_NONE = "연차 모름"
 
 
-def _pnl_age(df, ok):
-    """거래줄 → 연차 묶음(내년신상/신상/1년차/2년차/3년차 이상/연차 모름)."""
+def _pnl_age(df, ok, col="연차"):
+    """거래줄 → 연차 묶음(내년신상/신상/1년차/2년차/3년차 이상/연차 모름). col = 연차(연도기준) 또는 AGE_FISCAL_COL(회계기준)."""
     n = int(ok.sum())
-    if "연차" not in df.columns:
+    if col not in df.columns:
         return np.full(n, _PNL_AGE_NONE, dtype=object)
-    lab = df.loc[ok, "연차"].astype(str).str.strip().reset_index(drop=True)
+    lab = df.loc[ok, col].astype(str).str.strip().reset_index(drop=True)
     yrs = pd.to_numeric(lab.str.extract(r"^(\d+)년차$")[0], errors="coerce")
     lab = lab.where(~(yrs >= 3), "3년차 이상")
     return lab.where(lab.isin(list(_PNL_AGE_RATE)), _PNL_AGE_NONE).to_numpy(dtype=object)
@@ -17718,6 +17804,10 @@ def _pnl_fill_cost(df, ok, t):
     t["raw"], t["how"], t["age"] = c, how, _pnl_age(df, ok)
     for col, rate in (("cost", _PNL_AGE_RATE), ("cost_off", _PNL_AGE_RATE_OFF)):
         t[col] = c * t["age"].map(rate).fillna(1.0).to_numpy(dtype="float64")
+    if AGE_FISCAL_COL in df.columns:   # 항목90: 회계기준 연차로 계산한 같은 값(cost_fy·cost_off_fy)
+        fy = pd.Series(_pnl_age(df, ok, AGE_FISCAL_COL))
+        for col, rate in (("cost_fy", _PNL_AGE_RATE), ("cost_off_fy", _PNL_AGE_RATE_OFF)):
+            t[col] = c * fy.map(rate).fillna(1.0).to_numpy(dtype="float64")
     return True
 
 
@@ -17785,6 +17875,10 @@ def _pnl_live(df, data, act=None):
         # 화면의 '내부 관리 / 공식' 전환용: 공식 손익 기준 반영률로 계산한 같은 값
         out["cost"]["off"] = {"c25": cost_by_month(t25, "cost_off"), "sc25": cost_by_month(t25[~t25["off"]], "cost_off"),
                               "c26": cost_by_month(t26, "cost_off"), "sc26": cost_by_month(t26[~t26["off"]], "cost_off")}
+        if "cost_fy" in t.columns:   # 항목90: 화면의 '연도기준 / 회계기준' 전환용
+            out["cost"]["fy"] = {b: {"c25": cost_by_month(t25, k), "sc25": cost_by_month(t25[~t25["off"]], k),
+                                     "c26": cost_by_month(t26, k), "sc26": cost_by_month(t26[~t26["off"]], k)}
+                                 for b, k in (("in", "cost_fy"), ("off", "cost_off_fy"))}
         # 팀장 확인용: 연차별 원가(전체 매장, 데이터가 있는 날까지)
         out["age"] = {y: x.groupby("age")[["rev", "tag", "raw", "cost"]].sum() for y, x in (("25", t25), ("26", t26))}
         c = t25[~t25["off"]]
@@ -17930,7 +18024,10 @@ def _pnl_cost_notes(data, live):
     c_in, c_off = sum(c["sc25"]), sum(c["off"]["sc25"])
     return ["제품매출원가는 ERP 매출 데이터의 원가를 1.1로 나누고 연차별로 일부만 반영한 값이에요. "
             f"내부 관리 기준은 {rate}, 공식 기준은 {rate_off}예요. "
-            "연차는 판매한 해 기준이라 같은 상품도 25년과 26년의 반영률이 달라요. 연차를 모르는 상품은 100% 반영했어요.",
+            "연차를 모르는 상품은 100% 반영했어요.",
+            *(["연차 기준은 표 위 버튼으로 바꿀 수 있어요. 연도기준은 모든 시즌이 1월 1일에, 회계기준은 가을·겨울(C·D) 상품이 7월 1일에, "
+               "나머지 시즌이 1월 1일에 한 살씩 올라가요. 회계기준에서는 1~6월에 판 가을·겨울 상품의 원가를 더 많이 반영해요. "
+               "이 안내의 25년 제품원가와 직접이익 비교 금액은 연도기준이에요."] if c.get("fy") else []),
             "원가가 비어 있는 거래는 같은 품번의 평균 원가로, "
             "그것도 없으면 같은 해의 최초판매가 대비 원가 비율로 채웠어요.",
             f"공식 손익 매장만 보면 25년 제품원가는 내부 관리 기준 {c_in / 1e8:.1f}억, 공식 기준 {c_off / 1e8:.1f}억, 공식 손익 파일 "
@@ -17950,6 +18047,9 @@ def _pnl_cost_check(data, live):
                     f"| 내부 관리 기준 (ERP 원가) | 60% | 30% | 0% | {inn / 1e6:,.0f} |\n"
                     f"| 공식 기준으로 계산 (ERP 원가) | 90% | 60% | 0% | {ext / 1e6:,.0f} |\n"
                     f"| 공식 손익 파일 | 90% | 60% | 0% | {off / 1e6:,.0f} |")
+        if c.get("fy"):   # 항목90
+            st.caption("위 표는 연도기준 연차예요. 회계기준 연차로 계산하면 내부 관리 기준 "
+                       f"{sum(c['fy']['in']['sc25']) / 1e6:,.0f}, 공식 기준 {sum(c['fy']['off']['sc25']) / 1e6:,.0f}백만원이에요.")
         st.caption("부가세 제외. 공식 손익에 들어가는 매장만 비교해요. 'ERP에 원가 있는 비중'이 낮은 달은 "
                    "품번 평균이나 비율로 채운 값이 많아 차이가 클 수 있어요.")
         rows = [{"월": f"{i + 1}월", "ERP 원가(내부 관리 기준)": round(e / 1e6), "ERP 원가(공식 기준)": round(x / 1e6),
@@ -17958,7 +18058,7 @@ def _pnl_cost_check(data, live):
                 for i, (e, x, h, a) in enumerate(zip(c["sc25"], c["off"]["sc25"], c["has25"], data["a25"]))]
         st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=458)
         for y, g in live["age"].items():
-            st.markdown(f"**{y}년 연차별 원가** (전체 매장, 내부 관리 기준, 백만원)")
+            st.markdown(f"**{y}년 연차별 원가** (전체 매장, 내부 관리 기준, 연도기준 연차, 백만원)")
             g = g.reindex([k for k in (*_PNL_AGE_RATE, _PNL_AGE_NONE) if k in g.index])
             st.dataframe(pd.DataFrame({
                 "연차": g.index, "매출": (g["rev"] / 1e6).round().to_numpy(), "ERP 원가": (g["raw"] / 1e6).round().to_numpy(),
@@ -18085,6 +18185,7 @@ section{margin-top:44px}
 <div class="seg" id="mon" aria-label="기준월"></div>
 <p class="s" id="src" style="margin:12px 0 4px"></p>
 <p class="s" id="ptx"></p>
+<div class="bar" id="abar" hidden><b>연차 기준</b><div class="seg" id="ab"><button data-a="cal">연도기준</button><button data-a="fy">회계기준</button></div><span class="s" id="at" style="flex:1 1 320px"></span></div>
 <div class="scroll" id="pl" tabindex="0" aria-label="손익계산서 표"></div></section>
 
 <section class="two"><div><h3>이익이 왜 달라졌나</h3><p class="s" id="brt"></p><div class="seg" id="bv" style="width:max-content"><button data-v="a">전년 대비</button><button data-v="p">목표 대비</button></div><div id="brg" style="margin-top:12px"></div></div>
@@ -18119,7 +18220,7 @@ section{margin-top:44px}
 const D=JSON.parse(document.getElementById('d').textContent),$=i=>document.getElementById(i),M=1e6,sum=(a,f)=>a.reduce((s,x)=>s+f(x),0);
 const COST=['cogs','prov','fee','promo','coup','logi','ad','shoot','samp','ship','comm','sub','labor','exp'];
 // rev·tcogs=화면 매출·제품원가(ERP 전체 매장), srev·cogs=비용 자료가 있는 매장(공식 손익 범위). 이익·시뮬레이터는 srev·cogs 기준
-let bas='in';const C=D.cost,IN=C&&{c25:C.c25,sc25:C.sc25,c26:C.c26,sc26:C.sc26},A25=D.a25.map((d,i)=>({...d,rev:D.r25[i],srev:d.rev,cogs:C?C.sc25[i]:d.cogs,tcogs:C?C.c25[i]:d.cogs})),P26=D.p26.map(d=>({...d,srev:d.rev,tcogs:d.cogs}));
+let bas='in',aba='cal';const C=D.cost,OFF=C&&C.off,FY=C&&C.fy,IN=C&&{c25:C.c25,sc25:C.sc25,c26:C.c26,sc26:C.sc26},A25=D.a25.map((d,i)=>({...d,rev:D.r25[i],srev:d.rev,cogs:C?C.sc25[i]:d.cogs,tcogs:C?C.c25[i]:d.cogs})),P26=D.p26.map(d=>({...d,srev:d.rev,tcogs:d.cogs}));
 const E=D.s26.map((s,i)=>{const p=D.p26[i],q=i==11,srev=s.srev*(q?D.space:1),d={...p,rev:s.rev*(q?D.pace:1),srev,cogs:C?C.sc26[i]*(q?D.space:1):srev/s.spr*D.K};d.tcogs=C?C.c26[i]*(q?D.pace:1):d.cogs;for(const k of['fee','promo','logi','sub'])d[k]=p[k]/p.rev*srev;d.adx=0;return d});
 // 올린 월 자료로 추정값 바꾸기. SRC[손익 키][월] = 0 추정 / 1 올린 값 / 2 올린 값+일부 추정 / 3 올린 값+일부 예산
 const ACT=D.act||[],SRC=Object.fromEntries(COST.map(k=>[k,Array(12).fill(0)]));
@@ -18154,7 +18255,7 @@ const dy=(r,a,b)=>r[2]!='t'?dl(r,a,b):a>0&&b>0?`<span class="${cls(a-b)}">${sg((
 const sh=(r,d)=>r[2]=='r'?'':(r[1](d)/d.rev*100).toFixed(1)+'%',pc=(r,d,n)=>`<td class="pc${n?' now':''}">${sh(r,d)}</td>`,sm=(r,d)=>r[2]=='r'?'':`<small class="pc">${sh(r,d)}</small>`;
 function pl(){
  const rows=ROWS.filter(r=>$('det').checked||r[2]!='c'),A=i=>agg(A25,i,i+1,tagOf.a),N=i=>agg(E,i,i+1,tagOf.e),ya=agg(A25,0,mo,tagOf.a),yn=agg(E,0,mo,tagOf.e),yp=agg(P26,0,mo);
- const nm=r=>`<th scope="row">${UP.includes(r[0])?`<span class="no">${UP.indexOf(r[0])+1})</span>`:''}${r[0]}${EST.has(r[0])?` <span class="e">${stag(r[0])}</span>`:C&&r[0]=='제품매출원가'?` <span class="e">${bas=='in'?'내부':'공식'} 기준</span>`:''}</th>`,dec=mo==12&&D.part?'예상':'';
+ const nm=r=>`<th scope="row">${UP.includes(r[0])?`<span class="no">${UP.indexOf(r[0])+1})</span>`:''}${r[0]}${EST.has(r[0])?` <span class="e">${stag(r[0])}</span>`:C&&r[0]=='제품매출원가'?` <span class="e">${bas=='in'?'내부':'공식'} 기준${FY?aba=='fy'?', 회계기준 연차':', 연도기준 연차':''}</span>`:''}</th>`,dec=mo==12&&D.part?'예상':'';
  let h;
  if(view=='s'){const a=A(mo-1),n=N(mo-1);
   h=`<table><thead><tr class="g"><th></th><th colspan="6">${mo}월 ${dec}</th><th colspan="9" class="gl">1~${mo}월 누계</th></tr><tr><th>백만원, 부가세 제외</th><th>25년</th><th>비중</th><th>26년</th><th>비중</th><th>증감액</th><th>전년비</th><th class="gl">25년</th><th>비중</th><th>26년</th><th>비중</th><th>증감액</th><th>전년비</th><th>26년 목표${C&&bas=='in'?'<br><span class="e">공식 기준</span>':''}</th><th>비중</th><th>목표비</th></tr></thead><tbody>`+rows.map(r=>{const v=r[1];return`<tr class="${rc(r)}">${nm(r)}<td>${val(r,v(a))}</td>${pc(r,a)}<td class="now">${val(r,v(n))}</td>${pc(r,n,1)}<td>${da(r,v(n),v(a))}</td><td>${dy(r,v(n),v(a))}</td><td class="gl">${val(r,v(ya))}</td>${pc(r,ya)}<td class="now">${val(r,v(yn))}</td>${pc(r,yn,1)}<td>${da(r,v(yn),v(ya))}</td><td>${dy(r,v(yn),v(ya))}</td><td>${val(r,v(yp))}</td>${pc(r,yp)}<td>${dl(r,v(yn),v(yp))}</td></tr>`}).join('')}
@@ -18190,12 +18291,14 @@ const P={},eTag=sum(E.map((d,i)=>d.srev/D.s26[i].spr),x=>x);
 function presets(){const k=pa.rev?D.K/(pa.cogs/pa.rev):0,q=D.own25.pr/(aa.rev/aTag);P.e26=mk(ea,oS,oP,C?ea.cogs/eTag:D.K);P.a25=mk(aa,D.own25.share,D.own25.pr,C?aa.cogs/aTag:D.K);P.p26=mk(pa,oS,k*q,D.K)}
 presets();
 // 제품원가 기준 전환: 25·26년 제품원가만 바꾸고 손익표와 시뮬레이터를 다시 계산한다(26년 목표는 그대로)
-function basis(k){bas=k;Object.assign(C,k=='off'?C.off:IN);
+function basis(k,a=aba){bas=k;aba=a;Object.assign(C,a=='fy'?FY[k]:k=='off'?OFF:IN);
  A25.forEach((d,i)=>{d.cogs=C.sc25[i];d.tcogs=C.c25[i]});E.forEach((d,i)=>{const q=i==11;d.cogs=C.sc26[i]*(q?D.space:1);d.tcogs=C.c26[i]*(q?D.pace:1)});
  aa.cogs=sum(A25,d=>d.cogs);ea.cogs=sum(E,d=>d.cogs);presets();blab();pl();bars('mc',A25.map(prof),E.map(prof),'25년','26년');
  if(dirty){st={...st,K:P[cur].K};sim()}else load(cur)}
 function blab(){if(!C)return;const n=bas=='in';$('bbar').hidden=false;for(const b of $('bb').children)b.setAttribute('aria-pressed',b.dataset.b==bas);
- $('bs').textContent=n?'내부 관리 기준':'공식 기준';$('sb').textContent=`제품원가는 ${n?'내부 관리':'공식'} 기준이에요. 위쪽 전환 버튼을 따라가요.`;
+ $('bs').textContent=(n?'내부 관리 기준':'공식 기준')+(FY?aba=='fy'?', 회계기준 연차':', 연도기준 연차':'');$('sb').textContent=`제품원가는 ${n?'내부 관리':'공식'} 기준, 연차는 ${aba=='fy'?'회계기준':'연도기준'}이에요. 위쪽 전환 버튼 두 개를 따라가요.`;
+ $('abar').hidden=!FY;for(const b of $('ab').children)b.setAttribute('aria-pressed',b.dataset.a==aba);
+ $('at').textContent=aba=='fy'?'가을·겨울(C·D) 상품은 7월 1일, 나머지 시즌은 1월 1일에 연차가 올라가요. 25년과 26년 제품원가에 모두 적용하고, 26년 목표는 바뀌지 않아요.':'모든 시즌이 1월 1일에 한 살씩 올라가요. 회계기준을 누르면 가을·겨울(C·D) 상품만 7월 1일에 올라가는 연차로 다시 계산해요.';
  $('bt').textContent=n?'1년차 60%, 2년차 30%, 3년차 이상 0%만 원가로 반영해요. 26년 목표는 공식 손익계획 숫자라 원가 기준이 달라서, 목표보다 좋아 보일 수 있어요.':'1년차 90%, 2년차 60%, 3년차 이상 0%를 원가로 반영해요. ERP 원가로 다시 계산한 값이라 공식 손익 파일의 숫자와 똑같지는 않아요.'}
 const PN={e26:'26년 추정',p26:'26년 목표',a25:'25년 실적'};
 const opt=()=>({alloc:$('alloc').checked,pfix:$('pfix').checked});
@@ -18227,18 +18330,18 @@ function bep(c){const s=$('bc'),W=s.clientWidth,H=290,L=40,mr=SL[0][3],mxX=Math.
  h+=`<line x1="${L}" x2="${W}" y1="${Y(F)}" y2="${Y(F)}" stroke="var(--ink)" stroke-width="2"/><text x="${L+8}" y="${Y(F)-8}" style="fill:var(--ink);font-weight:700">고정비 ${F.toFixed(1)}억</text><line x1="${X(0)}" y1="${Y(0)}" x2="${X(mxX)}" y2="${Y(c.cm*mxX)}" stroke="var(--upf)" stroke-width="2.5"/><line x1="${X(r)}" x2="${X(r)}" y1="${Y(y)}" y2="${Y(F)}" stroke="var(${y<F?'--downf':'--upf'})" stroke-width="6"/><circle cx="${X(r)}" cy="${Y(y)}" r="6" fill="var(--ink)" stroke="var(--soft)" stroke-width="2"/><text x="${X(r)}" y="${Y(Math.min(y,F))+22}" text-anchor="middle" style="fill:var(--ink);font-weight:700">27년 ${r.toFixed(0)}억</text>`;
  if(isFinite(c.bep)&&c.bep/1e8<=mxX){const b=c.bep/1e8,e=X(b)>W-60;h+=`<circle cx="${X(b)}" cy="${Y(F)}" r="6" fill="var(--upf)" stroke="var(--soft)" stroke-width="2"/><text x="${X(b)}" y="${Y(F)-14}" text-anchor="${e?'end':'middle'}" style="fill:var(--up);font-weight:800">BEP ${b.toFixed(1)}억</text>`}
  s.innerHTML=h;s.onpointermove=e=>{const v=(e.clientX-s.getBoundingClientRect().left-L)/(W-L-8)*mxX;v>=0&&v<=mxX?tt(e,`매출 ${v.toFixed(0)}억\n공헌이익 ${(v*c.cm).toFixed(1)}억\n직접이익 ${(v*c.cm-F).toFixed(1)}억`):0};s.onpointerleave=()=>tip.style.display='none'}
-function scen(c){const R=[...Object.entries(PN).map(([k,n])=>[n+' 구조',calc(P[k]),P[k].rev]),...saved.map((s,i)=>['저장 '+(i+1)+(s.b=='off'?' (공식)':s.b=='in'?' (내부)':''),calc(s),s.rev]),['지금 조합',c,st.rev]];
+function scen(c){const R=[...Object.entries(PN).map(([k,n])=>[n+' 구조',calc(P[k]),P[k].rev]),...saved.map((s,i)=>['저장 '+(i+1)+(s.b=='off'||s.b=='in'?` (${s.b=='off'?'공식':'내부'}${s.a=='fy'?', 회계기준':''})`:''),calc(s),s.rev]),['지금 조합',c,st.rev]];
  $('sc').innerHTML='<thead><tr><th>시나리오</th><th>매출</th><th>공헌이익률</th><th>BEP</th><th>직접이익</th></tr></thead><tbody>'+R.map((r,i)=>`<tr class="${i==R.length-1?'t':''}"><th scope="row">${r[0]}</th><td>${ok(r[2])}</td><td>${(r[1].cm*100).toFixed(1)}%</td><td>${isFinite(r[1].bep)?ok(r[1].bep):'불가'}</td><td class="${cls(r[1].p)}">${ok(r[1].p)}</td></tr>`).join('')+'</tbody>'}
 let dirty=false,drag=false;const load=k=>{cur=k;st={...P[k],pb:P[k].rev};dirty=false;sim()};
 for(const[k,,,,,u]of SL)$('r-'+k).addEventListener('input',e=>{drag=true;st[k]=+e.target.value*u;dirty=true;sim();drag=false});
 $('ps').addEventListener('click',e=>e.target.dataset.p&&load(e.target.dataset.p));
 for(const i of['alloc','pfix'])$(i).addEventListener('change',()=>sim());$('goal').addEventListener('input',()=>goal(calc(st)));
 const LS='pnl-sim-v1',store=()=>{try{localStorage.setItem(LS,JSON.stringify(saved))}catch{}};try{const q=JSON.parse(localStorage.getItem(LS));if(Array.isArray(q))saved=q.slice(-3)}catch{}
-$('sv').onclick=()=>{saved=[...saved,{...st,b:C?bas:''}].slice(-3);store();scen(calc(st))};$('cl').onclick=()=>{saved=[];store();scen(calc(st))};
+$('sv').onclick=()=>{saved=[...saved,{...st,b:C?bas:'',a:aba}].slice(-3);store();scen(calc(st))};$('cl').onclick=()=>{saved=[];store();scen(calc(st))};
 $('mon').innerHTML=E.map((_,i)=>`<button data-m="${i+1}">${i+1}월</button>`).join('');
 $('mon').onclick=e=>{if(e.target.dataset.m){mo=+e.target.dataset.m;pl()}};$('vw').onclick=e=>{if(e.target.dataset.v){view=e.target.dataset.v;pl()}};$('bv').onclick=e=>{if(e.target.dataset.v){bv=e.target.dataset.v;pl()}};$('det').onchange=pl;
 $('rg').innerHTML=`<table><thead><tr><th>항목</th>${E.map((_,i)=>`<th>${i+1}월</th>`).join('')}</tr></thead><tbody>${UP.map((n,q)=>`<tr><th scope="row"><span class="no">${q+1})</span>${n}</th>${E.map((_,i)=>{const v=srcAt(n,i);return`<td>${v?(v==3?'<b>일부 예산</b>':v==2?'<b>일부 추정</b>':'<b>실적</b>'):'<span class="e">추정</span>'}</td>`}).join('')}</tr>`).join('')}</tbody></table>`;
-for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);blab();$('bb').onclick=e=>{const b=e.target.dataset.b;if(b&&b!=bas)basis(b)};$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). ${D.gl25?`25년 비용은 ${D.gl25.length==12?"":D.gl25.length+"개월이 "}26년과 같은 회계 ERP 원본 기준이고, `:""}나머지는 ${anyAct?'올린 월 자료, ':''}공식 손익 파일의 값이거나 추정이에요.${C?`${C.noage25+C.noage26>.0005?` 연차를 몰라 100% 반영한 비중은 25년 ${(C.noage25*100).toFixed(1)}%, 26년 ${(C.noage26*100).toFixed(1)}%예요.`:''}${C.src25[0]>.9995&&C.src26[0]>.9995?'':`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';$('src').insertAdjacentHTML('beforeend',`<br><b>1)~${UP.length}) 번호가 붙은 항목은 로우데이터를 올려야 하는 비용</b>이에요.`);
+for(const n of D.notes){const li=document.createElement('li');li.textContent=n;$('nt').append(li)}$('al').textContent=ok(D.alloc);blab();$('bb').onclick=e=>{const b=e.target.dataset.b;if(b&&b!=bas)basis(b)};$('ab').onclick=e=>{const a=e.target.dataset.a;if(a&&a!=aba)basis(bas,a)};$('src').innerHTML=D.live?`<b><span class="ek"></span>노란색은 ERP와 연동되는 항목</b>이에요(25·26년, ${D.lastDate}까지). ${D.gl25?`25년 비용은 ${D.gl25.length==12?"":D.gl25.length+"개월이 "}26년과 같은 회계 ERP 원본 기준이고, `:""}나머지는 ${anyAct?'올린 월 자료, ':''}공식 손익 파일의 값이거나 추정이에요.${C?`${C.noage25+C.noage26>.0005?` 연차를 몰라 100% 반영한 비중은 25년 ${(C.noage25*100).toFixed(1)}%, 26년 ${(C.noage26*100).toFixed(1)}%예요.`:''}${C.src25[0]>.9995&&C.src26[0]>.9995?'':`<br>제품원가 중 ERP에 원가가 비어 있어 채운 비중: ${[['25년',C.src25],['26년',C.src26]].map(([y,v])=>`${y} ${((v[1]+v[2])*100).toFixed(1)}% (품번 평균 ${(v[1]*100).toFixed(1)}%, 비율 추정 ${(v[2]*100).toFixed(1)}%)`).join(', ')}`}`:''}`:'지금은 ERP 연동 대신 저장해 둔 매출을 보여드리고 있어요.';$('src').insertAdjacentHTML('beforeend',`<br><b>1)~${UP.length}) 번호가 붙은 항목은 로우데이터를 올려야 하는 비용</b>이에요.`);
 pl();load('e26');
 let lw=0;const ro=new ResizeObserver(()=>{const w=$('mc').clientWidth;if(w==lw)return;lw=w;bars('mc',A25.map(prof),E.map(prof),'25년','26년');sim()});ro.observe($('mc'));
 }
@@ -19937,6 +20040,10 @@ def main():
     if menu in (MENU_DASH, MENU_WEEK, MENU_FLAG, MENU_CHAN, MENU_BEST, MENU_CATMIX, MENU_DAILY, MENU_MONTHLY, MENU_TRND):
         df, _applied47 = apply_store_merge(df)
         store_merge_note(_applied47)
+
+    st.session_state["_age_basis_now"] = AGE_CAL
+    if menu in AGE_MENUS:   # 항목90: 연차 기준(연도/회계)
+        df = _age_apply(df, _age_basis_pick(menu))
 
     # 사이드바에서 고른 메뉴 '1개만' 실행 (탭 방식은 8개가 매번 전부 계산돼 느렸다)
     try:
